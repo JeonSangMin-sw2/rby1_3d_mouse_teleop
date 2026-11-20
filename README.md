@@ -5,12 +5,13 @@
 
 ## 주요 기능
 
-- 레디자세로 이동한 뒤 양팔을 마우스로 Cartesian 제어 (위치 제어 / 임피던스 제어)
+- 레디자세로 이동한 뒤 양팔을 마우스로 조작 (손 목표를 관절 각도로 풀어 관절 위치 / 관절 임피던스 명령)
+- 관절 한도·특이점에 다가가면 서서히 느려져 멈추고, 반대쪽으로는 바로 빠져나옴
 - 팔마다 락(포지션락/회전락), 기준 좌표계(베이스/그리퍼), 그리퍼 열기·닫기
 - 트래킹·미러링 (메인 팔을 따르는 팔이 같이 움직임)
 - 축 정렬 (따르는 팔의 앞뒤·좌우·높이를 메인 팔에 맞춤)
 - 레디자세 복귀, 로봇이 멈춘 뒤 재초기화
-- 모니터 창: 상태, 조작 버튼, 그리퍼 그림, 실행 로그
+- 모니터 창: 상태, 조작 버튼, 그리퍼 그림, 실행 로그, 팔별 관절 0~6 한도 표시등(관절마다 한도 30° 안으로 들어오면 초록 → 노랑 → 빨강, 마우스를 올리면 남은 각도)
 
 ## 사용한 3D 마우스
 
@@ -154,24 +155,30 @@ python check_mouse.py
 | 키 | 설명 |
 |---|---|
 | `robot_address` | 로봇 주소. `127.0.0.1:50051`은 시뮬레이터, `192.168.30.1:50051`은 실물 |
-| `impedance_enabled` | `true`면 Cartesian 임피던스 제어, `false`면 Cartesian 위치 제어 |
+| `impedance_enabled` | `true`면 관절 임피던스 명령, `false`면 관절 위치 명령 |
 | `unlimited_mode` | control manager를 unlimited mode로 켬 (켤 때 관절 범위를 검사하지 않음) |
 | `log_enabled` | 실행 기록(CSV)을 프로젝트의 `logs/`에 남길지 |
 | `ui_enabled` | 모니터 창을 띄울지. `false`면 창 없이 상태를 터미널에 출력 |
 | `use_gripper` | 그리퍼를 쓸지. 로봇의 UPC에서 실행할 때만 `true`. 시작할 때 툴 플랜지를 12V로 맞추고 그리퍼 homing |
 | `max_gripper_open` | 그리퍼를 열었을 때 벌어지는 정도 0~1000 (1000 = 끝까지) |
 | `tcp_offset_m` | 마우스 이동·회전의 기준점. 그리퍼 몸통 좌표계 [m]. `[0, 0, -0.133]`이면 두 손가락 끝 사이 |
-| `ready_pose_deg`, `ready_minimum_time_s` | 레디자세 [deg]와 레디자세로 가는 시간 [s] |
-| `linear_velocity`, `angular_velocity` | 마우스를 끝까지 밀었을 때의 속도 [m/s], [rad/s] |
-| `linear_acceleration`, `angular_acceleration` | 가속도 한도 (임피던스 제어) |
-| `acceleration_limit_scaling` | 가속도 한도 비율 0~1 (위치 제어) |
-| `command_minimum_time_s` | 명령 하나가 목표까지 가는 최소 시간 [s]. 움직임이 끊기면 늘리고, 반응이 늦으면 줄임 |
+| `ready_pose_deg`, `ready_minimum_time_s` | 레디자세 [deg]와 레디자세로 가는 시간 [s]. 기본은 rby1-sdk 예제의 기본 레디자세. 시작할 때 검사해, 관절 한도 밖이거나 링크끼리 겹치면 움직이지 않고 멈추고, 한도 근처·특이점 근처·링크가 가까우면 경고함 |
+| `linear_velocity`, `angular_velocity` | 마우스를 끝까지 밀었을 때 손의 속도 [m/s], [rad/s] |
+| `acceleration_limit_scaling` | 관절 가속도 한도 = URDF 한도 × 이 값 (0~1). 관절 속도가 커지는 쪽만 제한 |
+| `command_minimum_time_s` | 관절 명령 하나가 목표까지 가는 최소 시간 [s]. 움직임이 끊기면 늘리고, 반응이 늦으면 줄임 |
+| `elbow_limit_rad` | 팔꿈치(arm_3) 범위 [rad]. 상한 -10°로 팔이 다 펴지지 않게 함 |
+| `arm_2_inward_limit_rad` | 위팔 돌림(arm_2)이 몸 안쪽으로 갈 수 있는 각 [rad] (오른팔 상한, 왼팔 하한) |
 | `align_velocity` | 축 정렬(`x`, `y`, `z` 키) 속도 [m/s] |
-| `arm_stiffness`, `arm_torque_limit`, `arm_damping_ratio` | 임피던스 제어 관절 게인 |
-| `elbow_limit_rad` | 팔꿈치가 다 펴져 특이점에 걸리지 않게 막는 범위 [rad]. 범위 끝에 닿으면 그 방향으로 더 가지 않음 |
-| `max_target_lead_m`, `max_target_lead_rad` | 목표가 실제 자세보다 앞설 수 있는 최대 거리·각도 (위치 제어) |
-| `impedance_max_target_lead_m`, `impedance_max_target_lead_rad` | 같은 한도 (임피던스 제어). 실물에서 덜 움직이면 늘림 |
-| `stall_progress_ratio` | 막힌 방향으로 계속 밀 때 팔이 흔들리지 않게 그 방향 입력을 멈추는 기준 (위치 제어). 크면 일찍 멈춰 덜 흔들리고, 작으면 더 감. 0이면 끔 |
+| `torso_enabled` | 몸통도 IK에 쓸지. 아직 구현하지 않아 `true`면 시작할 때 멈춤 |
+| `ik_posture_weight` | 관절마다 덜 움직이려는 정도. 크면 그 관절이 덜 움직임 |
+| `ik_limit_margin_rad`, `ik_singular_margin_rad` | 관절 한도·특이점 여유 [rad]. 이 안으로 들어오면 팔 모양을 여유에서 멀어지는 쪽으로 바꾸고, 레디자세 검사에서 특이점 근처로 경고 |
+| `max_target_lead_m`, `max_target_lead_rad` | 목표가 실제 자세보다 앞설 수 있는 최대 거리·각도 |
+| `arm_stiffness`, `arm_torque_limit`, `arm_damping_ratio` | 관절 임피던스 게인 |
+| `impedance_max_target_lead_m`, `impedance_max_target_lead_rad` | 목표 선행 한도 (임피던스). 실물에서 덜 움직이면 늘림 |
+| `ik_swivel_speed_rad_s` | 입력 중에 팔꿈치 돌림각(팔 모양)을 바꾸는 최대 속도. 0이면 끔 |
+| `ik_margin_weight`, `ik_swivel_ready_weight` | 팔 모양 비용의 세기: 한도·특이점 여유 안으로 들어온 만큼, 레디자세 돌림각에서 벗어난 만큼 |
+| `ik_comfort_enabled` | `true`면 사람 팔 경향 비용(편한 관절 범위, 팔꿈치 높이)도 팔 모양에 더함 |
+| `ik_comfort_range_deg`, `ik_comfort_range_weight`, `ik_elbow_rise_weight` | 편한 관절 범위(오른팔 기준, 왼팔은 대칭)와 세기, 팔꿈치가 레디보다 올라간 만큼의 비용 세기 |
 | `collision_check_enabled` | 팔끼리·몸통과 가까워지면 경고하고 막을지. **기본 `false`(꺼짐)** |
 | `collision_distance_m`, `collision_release_margin_m` | 충돌 경고 거리와, 경고가 풀리는 데 필요한 추가 거리 [m] |
 | `main_arm` | 메인 팔 (`right` / `left`). 트래킹·미러링과 축 정렬의 기준 |
@@ -190,7 +197,9 @@ rby1-spacemouse-teleop
 3. 마우스대로 각 팔이 움직입니다.
 4. 창을 닫거나 터미널에서 `Ctrl+C`를 누르면 끝납니다. 로봇 전원과 서보는 끄지 않습니다.
 
-로봇이 특이점이나 관절 한도로 스스로 멈추면 원인을 보여 주고 기다립니다.
+관절 한도나 특이점에 다가가면 그 방향으로만 서서히 느려지며 멈추고, 어느 한도·특이점 때문인지 로그로 알려 줍니다.
+반대쪽으로는 바로 움직입니다. 손을 떼면 남은 만큼 더 가고, 그 거리를 최대 속도로 가는 시간 + 0.5초 안에 닿지 못하면(팔꿈치가 거의 펴진 자세 등) 그 자리에 멈춥니다.
+로봇이 스스로 제어를 멈추면(관절 상태 이상 등) 원인을 보여 주고 기다립니다.
 이때 키보드 `i`를 누르면 다시 레디자세로 돌아가 이어서 조작할 수 있습니다.
 
 > [!NOTE]

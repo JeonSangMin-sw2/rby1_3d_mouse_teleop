@@ -1,13 +1,14 @@
-"""RB-Y1 제어: 레디자세 이동 후 양팔 Cartesian 명령을 스트림으로 보낸다.
+"""RB-Y1 제어: 레디자세 이동 후 양팔 목표를 관절 IK(joint_ik.py)로 풀어 관절 명령을 스트림으로 보낸다.
 
-send_action()은 SpaceMouse4Rby1.get_action()의 twist를 적분해 팔마다 EE 목표를 만든다.
+send_action()은 SpaceMouse4Rby1.get_action()의 twist를 적분해 팔마다 TCP 목표를 만들고, 한 주기 IK로 관절 명령을 갱신한다.
+관절 한도·특이점에 다가갈수록 남은 거리에 비례해 속도를 줄여 멈추고, 빠져나오는 움직임은 그대로 둔다(joint_ik 참고).
+impedance_enabled면 관절 임피던스, 아니면 관절 위치 명령을 보낸다.
 트래킹·미러링에서 따르는 팔은 입력 대신 메인 팔이 실제로 움직인 만큼만 움직이고,
 메인 팔은 따르는 팔이 따라온 만큼보다 선행 한도 넘게 앞서지 못한다.
 충돌 감지(collision_check_enabled)를 켜면 링크 사이 거리가 COLLISION_DISTANCE_M보다 가까울 때 경고하고,
 그 링크에 걸린 팔은 상대 링크에서 멀어지는 이동만 허용한다(회전은 막는다).
 """
 
-import itertools
 import re
 import time
 from contextlib import suppress
@@ -15,12 +16,33 @@ from types import SimpleNamespace
 
 import numpy as np
 import rby1_sdk as rby
-from scipy.optimize import linprog
 from scipy.spatial.transform import Rotation
 
 from . import settings
 from .events import CollisionChanged, LogMessage, StatusUpdated
 from .gripper import MAX_OPENING_M
+from .joint_ik import (
+    ELBOW_RISE_SCALE_M,
+    JOINT_SPEED_FRACTION,
+    approach_bounds,
+    axis_pair_angles,
+    elbow_retract_step,
+    joint_margins,
+    limit_acceleration,
+    limit_joint_speed,
+    margin_gradient,
+    narrow_joint_limits,
+    pose_concerns,
+    pose_error,
+    range_excess,
+    side_ranges,
+    singular_damping,
+    solve_prioritized,
+    swivel_angle,
+    swivel_jacobian,
+    swivel_rate,
+    wrap_angle,
+)
 from .mouse import ARM_MODES, mirror
 from .tool_collision import ToolCollision
 
@@ -30,11 +52,8 @@ EE_LINKS = {"right": "ee_right", "left": "ee_left"}
 TORSO_LINK = "link_torso_5"  # 모니터 그림의 기준 좌표계
 # SDK 충돌 모델에서 손목·그리퍼를 덮는 링크. 두 팔의 이 링크끼리 가까우면 ToolCollision으로 다시 잰다.
 TOOL_LINKS = {"right": "link_right_arm_5", "left": "link_left_arm_5"}
-# 그리퍼 좌표계에서 z축 회전만 할 때(행동의 *_ee.wrist_only)는 base 기준 목표만 주면 7관절이 회전을
-# 나눠 맡아 어깨가 같이 돈다. arm_6를 돌리면 그리퍼가 자기 z축으로 같은 각도만큼 돌므로 arm_6에 보조 관절 목표를 함께 준다.
-# 손목만 돌릴 때 arm_6가 한도에서 이만큼 안쪽에서 멈춘다. 한도에 닿은 뒤에도 회전 목표가 들어가면
-# 다른 관절로 회전을 이어 가 팔 전체가 출렁였다 (시뮬레이터: 어깨 24°, 팔꿈치 26°).
-WRIST_LIMIT_MARGIN_RAD = np.radians(5.0)
+# 팔꿈치 돌림각을 재는 점: 어깨(arm_1), 팔꿈치(arm_3), 손목(arm_5) 링크 원점
+SWIVEL_LINKS = ("arm_1", "arm_3", "arm_5")
 SUPPORTED_MODELS = ("a", "m")
 STREAM_HOLD_TIME_S = 30.0
 MAX_DT_S = 0.05
@@ -42,12 +61,16 @@ STATUS_PERIOD_S = 0.1
 COLLISION_QUERY_COUNT = 5
 ALIGN_TOLERANCE_M = 1e-4  # 정렬 목표가 이만큼 가까워지면 끝낸다.
 ALIGN_AXES = {"x": "앞뒤(x)", "y": "좌우(y)", "z": "높이(z)"}
-JOINT_LIMIT_NEAR_RAD = np.radians(5.0)  # 한도 안내: 한도까지 이만큼 안쪽인 관절을 "한도 근처"로 본다
-STALL_S = 0.3  # 목표가 선행 한도까지 앞서 있고 팔이 거의 못 가는 채 이만큼 지나면 막힌 것으로 본다
-STALL_STARTUP_S = 0.5  # 밀기 시작하고 이 시간 동안은 막힘을 판단하지 않는다 (팔이 출발하는 데 0.2~0.4초 걸림)
-STALL_RELEASE_COS = np.cos(np.radians(45.0))  # 막힌 방향에서 입력 방향이 이 각도보다 벌어지면 막힘을 푼다
-ELBOW_LOG_RELEASE_RAD = np.radians(2.0)  # 팔꿈치 한도 로그: 한도에서 이만큼 안쪽으로 돌아와야 다음에 다시 남긴다
+JOINT_LIMIT_NEAR_RAD = np.radians(5.0)  # 레디자세 검사: 한도까지 이만큼 안쪽인 관절을 "한도 근처"로 본다
 FOLLOW_HOLD_LOG_M = 0.002  # 따르는 팔 때문에 메인 팔 목표가 이만큼 넘게 줄면 로그를 남긴다 (한 번 밀 때 한 번)
+SLOWDOWN_LOG_SCALE = 0.3  # 한도·특이점 때문에 입력 방향으로 명령의 이 비율도 못 가면 어느 한도·특이점 때문인지 로그로 알린다
+SLOWDOWN_RELEASE_SCALE = 0.9  # 진행이 이 비율 위로 돌아와야 다음 감속을 다시 알린다
+# 목표가 멈춘 뒤, 남은 거리를 손 최대 속도로 가는 시간 + 이 여유 [s] 안에 닿지 못하면 지금 명령 자세를 목표로 삼아 멈춘다.
+# 팔꿈치가 거의 펴진 자세에서 닿지 못하는 목표를 쫓느라 입력 0인 채 관절이 10초 동안 4.6° 움직였다(11/19 기록 20~30초).
+# 여유 없이 고정 0.5초로 했더니 회전 선행(최대 0.35 rad, 0.7초 거리)을 따라가던 중에 끊겨 관절이 넘어갔다 돌아왔다.
+SETTLE_TIME_S = 0.5
+SETTLE_LOG_ERROR = (0.001, np.radians(1.0))  # 멈출 때 남은 거리가 이보다 크면 [m, rad] 로그로 알린다
+MARGIN_NAMES = [f"arm_{joint} 한도" for joint in range(7)] + ["어깨 특이점(arm_1)", "팔꿈치 특이점(arm_3)", "손목 특이점(arm_5)"]
 
 
 def detect_model(address):
@@ -170,66 +193,6 @@ def tcp_jacobian(body_jacobian, ee_pose, tcp_offset):
     return np.vstack([linear, angular])
 
 
-def blocking_joints(jacobian, velocity, q, lower, upper, margin):
-    """velocity로 가려면 한도까지 margin 안쪽인 관절이 한도 쪽으로 가야 해서 못 가는지 본다.
-
-    못 가면 그렇게 막는 가장 작은 관절 묶음(팔 관절 번호)을, 갈 수 있으면 빈 목록을 반환한다.
-    한도 근처 관절은 한도 반대쪽으로만 움직일 수 있다고 두고 J·dq = velocity를 만족하는 dq가 있는지 푼다.
-    """
-    # 관절 속도 범위(±1)에 들어오도록 크기를 작게 맞춘다. 방향만 본다.
-    velocity = np.asarray(velocity, dtype=float)
-    velocity = velocity / np.linalg.norm(velocity) * 1e-3
-    near = {}
-
-    for joint in range(len(q)):
-        if upper[joint] - q[joint] < margin:
-            near[joint] = (-1.0, 0.0)
-        elif q[joint] - lower[joint] < margin:
-            near[joint] = (0.0, 1.0)
-
-    def feasible(limited):
-        bounds = [near[j] if j in limited else (-1.0, 1.0) for j in range(len(q))]
-        result = linprog(np.zeros(len(q)), A_eq=jacobian, b_eq=velocity, bounds=bounds, method="highs")
-        return result.status == 0
-
-    if not near or feasible(set(near)):
-        return []
-
-    for size in range(1, len(near) + 1):
-        for subset in itertools.combinations(sorted(near), size):
-            if not feasible(set(subset)):
-                return list(subset)
-
-    return sorted(near)
-
-
-def elbow_guard(velocity, jacobian, elbow, limits, joint=3):
-    """팔꿈치 각도(elbow)가 limits 끝에 닿아 있으면 velocity [선속도, 각속도]에서 팔꿈치를 범위 밖으로 더 미는 성분만 지운다.
-
-    TCP 속도가 팔꿈치 속도에 주는 영향은 최소 노름 역기구학(J의 의사역행렬) 기준으로 본다.
-    """
-    lower, upper = limits
-
-    if lower < elbow < upper:
-        return np.asarray(velocity, dtype=float)
-
-    outward = 1.0 if elbow >= upper else -1.0
-    gradient = np.linalg.pinv(jacobian)[joint]
-    rate = float(gradient @ velocity)
-
-    if rate * outward <= 0.0:
-        return np.asarray(velocity, dtype=float)
-
-    return np.asarray(velocity, dtype=float) - rate / float(gradient @ gradient) * gradient
-
-
-def drop_component(velocity, direction):
-    """velocity에서 direction(단위 벡터) 쪽으로 가는 성분만 지운다. 반대쪽과 수직 성분은 그대로 둔다."""
-    velocity = np.asarray(velocity, dtype=float)
-    along = float(velocity @ direction)
-    return velocity - along * direction if along > 0.0 else velocity
-
-
 def collision_filter(side, twist, pairs):
     """가까운 링크 쌍(pairs)에 걸린 팔의 twist에서 허용되는 부분만 남긴다.
 
@@ -263,17 +226,15 @@ def collision_filter(side, twist, pairs):
 
 
 class RobotStopped(RuntimeError):
-    """로봇이 특이점·관절 한도 등으로 스스로 제어를 끝냈다. reinitialize()로 다시 시작할 수 있다."""
+    """로봇이 스스로 제어를 끝냈다(관절 상태 이상 등). reinitialize()로 다시 시작할 수 있다."""
 
 
 class Rby1Controller:
     def __init__(self, events, address=settings.ROBOT_ADDRESS):
-        for key in ("max_target_lead_m", "max_target_lead_rad", "impedance_max_target_lead_m", "impedance_max_target_lead_rad"):
+        for key in ("max_target_lead_m", "max_target_lead_rad", "impedance_max_target_lead_m", "impedance_max_target_lead_rad",
+                    "ik_limit_margin_rad", "ik_singular_margin_rad"):
             if not getattr(settings, key.upper()) > 0.0:
                 raise ValueError(f"{key}는 0보다 커야 합니다: {getattr(settings, key.upper())!r}")
-
-        if not 0.0 <= settings.STALL_PROGRESS_RATIO < 1.0:
-            raise ValueError(f"stall_progress_ratio는 0 이상 1 미만이어야 합니다: {settings.STALL_PROGRESS_RATIO!r}")
 
         if not settings.COMMAND_MINIMUM_TIME_S > settings.CONTROL_PERIOD_S:
             raise ValueError(
@@ -281,12 +242,29 @@ class Rby1Controller:
                 f"{settings.COMMAND_MINIMUM_TIME_S!r}"
             )
 
-        # 명령의 속도 한도가 linear_velocity라 그보다 빠른 정렬 속도는 낼 수 없다.
+        if not 0.0 < settings.ACCELERATION_LIMIT_SCALING <= 1.0:
+            raise ValueError(f"acceleration_limit_scaling은 0보다 크고 1 이하여야 합니다: {settings.ACCELERATION_LIMIT_SCALING!r}")
+
         if not 0.0 < settings.ALIGN_VELOCITY <= settings.LINEAR_VELOCITY:
             raise ValueError(
                 f"align_velocity는 0보다 크고 linear_velocity({settings.LINEAR_VELOCITY}) 이하여야 합니다: "
                 f"{settings.ALIGN_VELOCITY!r}"
             )
+
+        if settings.TORSO_ENABLED:
+            raise NotImplementedError("torso_enabled: true는 아직 구현하지 않았습니다. settings.yaml에서 false로 두세요.")
+
+        for joint, (lower, upper) in settings.IK_COMFORT_RANGE_DEG.items():
+            if int(joint) not in range(7) or not lower < upper:
+                raise ValueError(f"ik_comfort_range_deg의 arm_{joint} 범위가 잘못됐습니다: [{lower}, {upper}]")
+
+        for key in ("ik_swivel_speed_rad_s", "ik_margin_weight", "ik_comfort_range_weight", "ik_elbow_rise_weight",
+                    "ik_swivel_ready_weight"):
+            if not getattr(settings, key.upper()) >= 0.0:
+                raise ValueError(f"{key}는 0 이상이어야 합니다: {getattr(settings, key.upper())!r}")
+
+        if len(settings.IK_POSTURE_WEIGHT) != 7 or min(settings.IK_POSTURE_WEIGHT) < 0.0:
+            raise ValueError(f"ik_posture_weight는 0 이상인 값 7개여야 합니다: {settings.IK_POSTURE_WEIGHT!r}")
 
         self.events = events
         self.address = address
@@ -304,26 +282,30 @@ class Rby1Controller:
         self._tcp_inverse = np.linalg.inv(self._tcp)
         self._torso = np.eye(4)  # _read_poses()가 채우는 base 기준 link_torso_5 자세
         self._q = None
-        self._wrist_only = {side: False for side in SIDES}
-        self._wrist_capped = {side: False for side in SIDES}  # 손목 한도로 회전을 막고 있는지 (로그 한 번만)
-        self._wrist_limits = None  # connect()가 채우는 팔별 arm_6 (하한, 상한) [rad]
-        self._arm_limits = None  # connect()가 채우는 팔별 7관절 (하한 배열, 상한 배열) [rad]
-        self._jacobians = {}  # 이번 주기 팔별 TCP 자코비안 (6×7, [선속도; 각속도], base 방향). 관절 한도 안내에 쓴다.
-        self._stall_since = {side: None for side in SIDES}
-        self._stall_start = {side: None for side in SIDES}  # 막힘 판단 구간을 시작할 때의 실제 TCP 자세
-        self._stall_reported = {side: False for side in SIDES}
-        self._stall_dir = {side: None for side in SIDES}  # 막힌 입력 방향 [선속도, 각속도] 단위 벡터 (위치 제어)
-        self._push_since = {side: None for side in SIDES}  # 그 팔 입력이 들어오기 시작한 시각
         self._actual = None  # 이번 주기에 읽은 실제 TCP 자세
+        self._wrist_only = {side: False for side in SIDES}
         self._align_goal = {side: None for side in SIDES}  # 정렬 중인 팔의 (축, 목표값 [m], 시작할 때의 목표 자세)
         # 팔로우 기준: 팔로우를 시작할 때의 (메인 팔 실제 자세, 따르는 팔 목표 자세). None이면 다음 주기에 다시 잡는다.
         self._follow_anchor = None
         self._follower_holding = False  # 따르는 팔이 못 따라와 메인 팔을 붙잡고 있다고 로그를 남겼는지
-        self._elbow_limited = {side: False for side in SIDES}  # 팔꿈치 한도에 닿았다고 로그를 남겼는지 (위치 제어)
+
+        # 관절 IK. 관절 명령은 실제 각도가 아니라 직전에 보낸 관절 명령에서 이어 푼다. connect()·return_to_ready()가 채운다.
+        self._ik_state = None
+        self._arm_limits = None  # 팔별 7관절 (하한 배열, 상한 배열) [rad] (좁힌 URDF 기준)
+        self._velocity_limits = None  # 팔별 관절 속도 한도 [rad/s]
+        self._acceleration_limits = None  # 팔별 관절 가속도 한도 [rad/s²] (URDF × acceleration_limit_scaling)
+        self._arm_command = None  # 팔별로 보낼 관절 각도 [rad]
+        self._previous_step = None  # 팔별로 직전 주기 관절 변화량 [rad]
+        self._previous_target = None  # 팔별로 직전 주기 IK를 풀 때의 목표 TCP 자세 (목표가 움직였는지 보려고)
+        self._settle_time_left = None  # 팔별로 목표가 멈춘 채 이 시간 [s]이 지나면 지금 자세에서 멈춘다 (_settle)
+        self._slowed = {side: False for side in SIDES}  # 여유도 때문에 느려졌다고 로그를 남겼는지
+        self._retracting = {side: False for side in SIDES}  # 팔꿈치 굽혀 빼기 중이라고 로그를 남겼는지
+        self._swivel_reference = {side: None for side in SIDES}  # 레디자세의 팔꿈치 돌림각 [rad]
+        self._elbow_rise_reference = {side: None for side in SIDES}  # 레디자세의 팔꿈치 높이 - 어깨 높이 [m]
+        self._comfort_ranges = {side: side_ranges(settings.IK_COMFORT_RANGE_DEG, side) for side in SIDES}
         self.last_cycle = None
 
         self._targets = None
-        self._reset_reference = True
         self._last_update = None
         self._last_status = 0.0
         self._blocked = False
@@ -342,26 +324,43 @@ class Rby1Controller:
             raise ConnectionError(f"로봇에 연결하지 못했습니다: {self.address}")
 
         self._model = self._robot.model()
-        self._dynamics = self._robot.get_dynamics()
+        # 로봇의 URDF에서 arm_3 한도를 elbow_limit_rad로, arm_2의 몸 안쪽 한도를 arm_2_inward_limit_rad로 좁혀
+        # 동역학 모델을 만든다. 관절 IK와 레디자세 검사가 이 한도를 쓴다. 로봇 쪽 모델은 바꾸지 않는다(로봇이 지키는 한도는 그대로).
+        # arm_2는 오른팔이 +, 왼팔이 - 방향일 때 손이 몸 쪽으로 온다(레디자세 기준 FK로 확인).
+        inward = settings.ARM_2_INWARD_LIMIT_RAD
+        urdf = narrow_joint_limits(
+            self._robot.get_robot_model(),
+            {
+                **{f"{side}_arm_3": settings.ELBOW_LIMIT_RAD for side in SIDES},
+                "right_arm_2": (None, inward),
+                "left_arm_2": (-inward, None),
+            },
+        )
+        self._dynamics = type(self._robot.get_dynamics())(rby.dynamics.load_robot_from_urdf_data(urdf, "base"))
         # 링크 순서: base, ee(오른팔, 왼팔), torso_5, arm_5(오른팔, 왼팔). compute_transformation 번호로 쓴다.
         self._fk_state = self._dynamics.make_state(
             ["base", *EE_LINKS.values(), TORSO_LINK, *TOOL_LINKS.values()],
             self._model.robot_joint_names,
         )
-        lower = self._dynamics.get_limit_q_lower(self._fk_state)
-        upper = self._dynamics.get_limit_q_upper(self._fk_state)
-        self._wrist_limits = {
-            side: (lower[self._arm_idx(side)[6]], upper[self._arm_idx(side)[6]]) for side in SIDES
-        }
-        self._arm_limits = {
-            side: (np.asarray(lower)[self._arm_idx(side)], np.asarray(upper)[self._arm_idx(side)]) for side in SIDES
-        }
+        # 관절 IK용 FK 상태. 링크 번호: base, ee(오른팔, 왼팔)는 _fk_state와 같고, 그 뒤로 팔마다 돌림각을 재는 링크 3개.
+        self._ik_state = self._dynamics.make_state(
+            ["base", *EE_LINKS.values(), *(f"link_{side}_{link}" for side in SIDES for link in SWIVEL_LINKS)],
+            self._model.robot_joint_names,
+        )
+        lower = np.asarray(self._dynamics.get_limit_q_lower(self._fk_state))
+        upper = np.asarray(self._dynamics.get_limit_q_upper(self._fk_state))
+        velocity = np.asarray(self._dynamics.get_limit_qdot_upper(self._fk_state))
+        acceleration = np.asarray(self._dynamics.get_limit_qddot_upper(self._fk_state)) * settings.ACCELERATION_LIMIT_SCALING
+        self._arm_limits = {side: (lower[self._arm_idx(side)], upper[self._arm_idx(side)]) for side in SIDES}
+        self._velocity_limits = {side: velocity[self._arm_idx(side)] for side in SIDES}
+        self._acceleration_limits = {side: acceleration[self._arm_idx(side)] for side in SIDES}
 
         if settings.COLLISION_CHECK_ENABLED:
             self._tool_collision = ToolCollision(self._mount_z())
         else:
             self.events.emit(LogMessage("충돌 감지가 꺼져 있습니다(collision_check_enabled: false). 팔끼리·몸통과 부딪혀도 막지 않습니다."))
 
+        self._check_ready_pose()
         self._power_on()
 
         if settings.USE_GRIPPER:
@@ -372,6 +371,55 @@ class Rby1Controller:
             self._gripper.connect()
 
         self.return_to_ready()
+
+    def _check_ready_pose(self):
+        """ready_pose_deg를 움직이기 전에 검사한다. 유효하지 않으면(관절 한도 밖, 링크끼리 겹침) 멈추고,
+        위험하면(한도 5° 안, 특이점 근처, 편한 범위 밖, 링크 사이 collision_distance_m 안) 경고만 남긴다.
+
+        한도는 좁힌 URDF(elbow_limit_rad, arm_2_inward_limit_rad) 기준이다.
+        """
+        pose = settings.ready_pose_rad()
+        q = np.asarray(self._robot.get_state().position, dtype=float).copy()
+        q[self._model.torso_idx] = pose["torso"]
+
+        for side in SIDES:
+            q[self._arm_idx(side)] = pose[f"{side}_arm"]
+
+        self._fk_state.set_q(q)
+        self._dynamics.compute_forward_kinematics(self._fk_state)
+        lower = np.asarray(self._dynamics.get_limit_q_lower(self._fk_state))
+        upper = np.asarray(self._dynamics.get_limit_q_upper(self._fk_state))
+        invalid, risky = [], []
+
+        for number, joint in enumerate(self._model.torso_idx):
+            if not lower[joint] <= q[joint] <= upper[joint]:
+                invalid.append(
+                    f"몸통 torso_{number} {np.degrees(q[joint]):.0f}°가 한도 "
+                    f"[{np.degrees(lower[joint]):.0f}°, {np.degrees(upper[joint]):.0f}°] 밖"
+                )
+
+        for side in SIDES:
+            idx = self._arm_idx(side)
+            jacobian = self._arm_jacobian(self._fk_state, side)
+            bad, warn = pose_concerns(
+                q[idx], lower[idx], upper[idx], jacobian[3:], np.linalg.svd(jacobian, compute_uv=False)[-1],
+                JOINT_LIMIT_NEAR_RAD, settings.IK_SINGULAR_MARGIN_RAD,
+                self._comfort_ranges[side] if settings.IK_COMFORT_ENABLED else {},
+            )
+            invalid += [f"{SIDE_NAMES[side]} {text}" for text in bad]
+            risky += [f"{SIDE_NAMES[side]} {text}" for text in warn]
+
+        for pair in self._dynamics.detect_collisions_or_nearest_links(self._fk_state, COLLISION_QUERY_COUNT):
+            if pair.distance <= 0.0:
+                invalid.append(f"{pair.link1}와 {pair.link2}가 겹침")
+            elif pair.distance < settings.COLLISION_DISTANCE_M:
+                risky.append(f"{pair.link1}와 {pair.link2} 사이 {pair.distance * 1000:.0f} mm")
+
+        if invalid:
+            raise ValueError("레디자세(ready_pose_deg)가 유효하지 않아 로봇을 움직이지 않습니다: " + "; ".join(invalid))
+
+        if risky:
+            self.events.emit(LogMessage("주의: 레디자세(ready_pose_deg)가 위험할 수 있습니다: " + "; ".join(risky)))
 
     def _tool_flange_voltage(self, side):
         return int(getattr(self._robot.get_state(), f"tool_flange_{side}").output_voltage)
@@ -434,12 +482,18 @@ class Rby1Controller:
         self.move_to_ready()
 
         self._targets = self._read_poses()[0]
+        self._arm_command = {side: self._q[self._arm_idx(side)].copy() for side in SIDES}
+        self._previous_target = {side: self._targets[side].copy() for side in SIDES}
+        self._settle_time_left = {side: 0.0 for side in SIDES}
+        self._previous_step = {side: np.zeros(7) for side in SIDES}
+        self._slowed = {side: False for side in SIDES}
+        self._retracting = {side: False for side in SIDES}
+        self._set_command_state()
+        self._swivel_reference = {side: self._swivel(side) for side in SIDES}
+        self._elbow_rise_reference = {side: self._elbow_rise(side) for side in SIDES}
         self._wrist_only = {side: False for side in SIDES}
         self._align_goal = {side: None for side in SIDES}
         self._follow_anchor = None
-        self._stall_since = {side: None for side in SIDES}
-        self._stall_dir = {side: None for side in SIDES}
-        self._reset_reference = True
         self._last_update = None
         self._stream = self._robot.create_command_stream(priority=1)
 
@@ -480,11 +534,6 @@ class Rby1Controller:
                 self._end_align(side, f"{SIDE_NAMES[side]} 충돌 경고로 정렬을 멈춥니다.")
                 return
 
-            # 팔꿈치를 범위 밖으로 미는 성분을 지우고 나서 맞추는 축 방향이 절반도 안 남으면 그 축으로는 못 간다.
-            if abs(self._guard_elbow(side, direction)[index]) < 0.5:
-                self._end_align(side, f"{SIDE_NAMES[side]} 팔꿈치 한도에 닿아 정렬을 멈춥니다.")
-                return
-
             reach = settings.ALIGN_VELOCITY * dt
             value += np.clip(goal - value, -reach, reach)
             value = np.clip(
@@ -499,7 +548,6 @@ class Rby1Controller:
         if abs(goal - value) < ALIGN_TOLERANCE_M:
             self._targets[side][index, 3] = goal
             self._end_align(side, f"{SIDE_NAMES[side]} {ALIGN_AXES[axis]} 정렬 완료.")
-
 
     def _end_align(self, side, message):
         self._align_goal[side] = None
@@ -570,7 +618,7 @@ class Rby1Controller:
             for index, side in enumerate(SIDES, start=1)
         }
         self._torso = np.array(self._dynamics.compute_transformation(self._fk_state, 0, len(SIDES) + 1))
-        self._jacobians = {side: self._arm_jacobian(self._fk_state, side) for side in SIDES}
+
         if not settings.COLLISION_CHECK_ENABLED:
             return poses, []
 
@@ -665,7 +713,6 @@ class Rby1Controller:
 
         linear_speed = settings.LINEAR_VELOCITY
         angular_speed = settings.ANGULAR_VELOCITY
-        scale = np.array([linear_speed] * 3 + [angular_speed] * 3)  # twist(-1~1) → [m/s, rad/s]
         inputs = {}
         arm_mode = ARM_MODES[int(action["follow.mode"])]
         leader = settings.MAIN_ARM
@@ -689,7 +736,7 @@ class Rby1Controller:
                 continue
 
             if side == follower and arm_mode != "normal":
-                # 입력을 그대로 쓰면 메인 팔이 특이점·도달 한계·충돌 가드로 덜 가도 이 팔은 계속 가서 점점 어긋난다.
+                # 입력을 그대로 쓰면 메인 팔이 한도·특이점·충돌 가드로 덜 가도 이 팔은 계속 가서 점점 어긋난다.
                 inputs[side] = twist
                 self._follow_leader(side, actual, near, leader, arm_mode == "mirroring")
                 continue
@@ -698,9 +745,6 @@ class Rby1Controller:
                 self._follow_anchor = None
 
             twist = collision_filter(side, twist, near)
-            twist = self._guard_elbow(side, twist * scale) / scale
-            twist = self._apply_stall(side, twist * scale) / scale
-            self._drop_lead_past_elbow(side, actual[side])
             inputs[side] = twist
             moving = bool(np.any(twist != 0.0))
             self._wrist_only[side] = moving and action[f"{side}_ee.wrist_only"] > 0.5
@@ -708,43 +752,27 @@ class Rby1Controller:
             if moving:
                 target = drop_opposing_lead(self._targets[side], actual[side], twist)
                 target = integrate(target, twist, dt, linear_speed, angular_speed)
-                self._targets[side] = clamp_lead(
-                    target,
-                    actual[side],
-                    *lead_limits(),
-                )
+                self._targets[side] = clamp_lead(target, actual[side], *lead_limits())
 
                 if side == leader and arm_mode != "normal" and self._follow_anchor is not None:
                     self._hold_by_follower(side, follower, arm_mode == "mirroring")
-
-                if self._wrist_only[side]:
-                    self._cap_wrist_target(side)
-
-                self._check_stall(side, actual[side], twist * scale)
+            elif side == leader:
+                self._follower_holding = False
 
             # 손을 떼도 목표는 그대로 둔다(뗀 뒤에도 앞선 만큼 더 감). 뗄 때 실제 자세로 맞췄더니 늦어 있던 만큼이
             # 사라져 조금 미는 입력이 덜 갔다(시뮬레이터 6 mm 밀기: 위치 제어 5.4 mm, 임피던스 3.8 mm).
 
-            if not moving:
-                self._stall_since[side] = None
-                self._stall_reported[side] = False
-                self._push_since[side] = None
-            elif self._push_since[side] is None:
-                self._push_since[side] = time.perf_counter()
-
-            if side == leader and not moving:
-                self._follower_holding = False
-
-        # 로봇이 특이점·관절 한도 등으로 스스로 제어를 끝내면 스트림이 끝난다.
+        # 로봇이 스스로 제어를 끝내면 스트림이 끝난다.
         if self._stream.is_done():
             raise RobotStopped(self._stop_reason())
+
+        self._step_joint_ik()
 
         try:
             self._stream.send_command(self._build_command())
         except RuntimeError as exc:
             raise RobotStopped(self._stop_reason()) from exc
 
-        self._reset_reference = False
         self._send_gripper(action)
 
         # 실행 기록용: 이번 주기에 보낸 값과 읽은 값
@@ -769,6 +797,7 @@ class Rby1Controller:
                 inputs,
                 self._tcp.copy(),
                 self._torso.copy(),
+                {side: joint_margins(self._q[self._arm_idx(side)], *self._arm_limits[side]) for side in SIDES},
             ))
 
     def _follow_leader(self, side, actual, near, leader, mirroring):
@@ -795,143 +824,19 @@ class Rby1Controller:
             desired[:3, 3] - self._targets[side][:3, 3],
             _rotation_lead(desired, self._targets[side]),
         ])
-        allowed = self._guard_elbow(side, collision_filter(side, step, near))
+        allowed = collision_filter(side, step, near)
 
         if np.array_equal(allowed, step):
             target = desired
         else:
             target = integrate(self._targets[side], allowed, 1.0, 1.0, 1.0)
 
-        self._targets[side] = clamp_lead(
-            target, actual[side], *lead_limits()
-        )
-        self._drop_lead_past_elbow(side, actual[side])
-
-    def _arm_jacobian(self, state, side):
-        """state의 FK로 그 팔의 TCP 자코비안(6×7)을 만든다. compute_forward_kinematics 뒤에 부른다."""
-        index = SIDES.index(side) + 1
-        ee_pose = np.array(self._dynamics.compute_transformation(state, 0, index))
-        body = np.asarray(self._dynamics.compute_body_jacobian(state, 0, index))[:, self._arm_idx(side)]
-        return tcp_jacobian(body, ee_pose, settings.TCP_OFFSET_M)
-
-    def _guard_elbow(self, side, velocity):
-        """위치 제어에서 팔꿈치가 elbow_limit_rad 끝에 닿아 있으면 그 밖으로 더 미는 성분을 지운다.
-
-        위치 제어용 Cartesian 명령(CartesianCommandBuilder)에는 관절 한도(add_joint_limit)가 없어 여기서 막는다.
-        임피던스는 SDK add_joint_limit으로 막으므로 그대로 둔다.
-        """
-        if settings.IMPEDANCE_ENABLED:
-            return np.asarray(velocity, dtype=float)
-
-        elbow = self._q[self._arm_idx(side)[3]]
-        lower, upper = settings.ELBOW_LIMIT_RAD
-
-        if not lower < elbow < upper and not self._elbow_limited[side]:
-            self._elbow_limited[side] = True
-            self.events.emit(LogMessage(
-                f"{SIDE_NAMES[side]} 팔꿈치(arm_3 {np.degrees(elbow):.0f}°)가 한도 "
-                f"[{np.degrees(lower):.0f}°, {np.degrees(upper):.0f}°]에 닿아 그 방향으로 더 가지 않습니다."
-            ))
-        elif lower + ELBOW_LOG_RELEASE_RAD < elbow < upper - ELBOW_LOG_RELEASE_RAD:
-            # 한도 경계에서 들락날락할 때 로그가 반복되지 않게, 충분히 안쪽으로 돌아와야 다시 남긴다.
-            self._elbow_limited[side] = False
-
-        return elbow_guard(velocity, self._jacobians[side], elbow, settings.ELBOW_LIMIT_RAD)
-
-    def _drop_lead_past_elbow(self, side, actual):
-        """목표가 팔꿈치를 범위 밖으로 미는 쪽으로 앞서 있으면 그만큼 버린다. (손을 떼도 앞선 목표로 더 펴지지 않게)"""
-        target = self._targets[side]
-        lead = np.concatenate([target[:3, 3] - actual[:3, 3], _rotation_lead(target, actual)])
-        kept = self._guard_elbow(side, lead)
-
-        if not np.allclose(kept, lead):
-            target = actual.copy()
-            target[:3, 3] += kept[:3]
-            target[:3, :3] = Rotation.from_rotvec(kept[3:]).as_matrix() @ actual[:3, :3]
-            self._targets[side] = target
-
-    def _apply_stall(self, side, velocity):
-        """막힌 방향(_stall_dir)이 있으면 velocity에서 그 방향 성분을 지운다. 손을 떼거나 방향을 바꾸면 풀린다."""
-        direction = self._stall_dir[side]
-
-        if direction is None:
-            return velocity
-
-        speed = np.linalg.norm(velocity)
-
-        if speed == 0.0 or velocity @ direction / speed < STALL_RELEASE_COS:
-            self._stall_dir[side] = None
-            return velocity
-
-        return drop_component(velocity, direction)
-
-    def _check_stall(self, side, actual, velocity):
-        """목표가 선행 한도까지 앞서 있는데 실제 TCP가 입력 방향으로 거의 못 가는 채 STALL_S가 지나면 막힌 것으로 본다.
-
-        위치 제어에서는 막힌 방향으로 계속 밀면 IK가 해를 오가며 팔이 흔들려서(시뮬레이터: 레디자세에서 아래로 밀 때
-        관절 속도 방향이 2초에 47~64번 바뀜), 앞선 목표를 버리고 그 방향 입력을 막는다. 임피던스는 마찰을 넘기 전에
-        목표를 끊으면 아예 안 움직일 수 있어 막지 않는다. 관절 한도 때문이면 어느 관절인지 로그로 알린다.
-        """
-        now = time.perf_counter()
-        target = self._targets[side]
-        lead_m, lead_rad = lead_limits()
-        saturated = (
-            np.linalg.norm(target[:3, 3] - actual[:3, 3]) > 0.9 * lead_m
-            or np.linalg.norm(_rotation_lead(target, actual)) > 0.9 * lead_rad
-        )
-        speed = np.linalg.norm(velocity)
-        # 밀기 시작한 직후에는 목표만 먼저 앞서고 팔은 아직 출발 전이라 막힌 것처럼 보인다.
-        starting = self._push_since[side] is None or now - self._push_since[side] < STALL_STARTUP_S
-
-        if not saturated or speed == 0.0 or starting:
-            self._stall_since[side] = None
-            return
-
-        if self._stall_since[side] is None:
-            self._stall_since[side] = now
-            self._stall_start[side] = actual.copy()
-            return
-
-        elapsed = now - self._stall_since[side]
-
-        if elapsed < STALL_S:
-            return
-
-        start = self._stall_start[side]
-        moved = np.concatenate([actual[:3, 3] - start[:3, 3], _rotation_lead(actual, start)])
-        # 앞서 있어도 입력 방향으로 잘 따라오는 중이면 막힌 것이 아니다. 창을 새로 시작한다.
-        if moved @ velocity / speed / elapsed >= settings.STALL_PROGRESS_RATIO * speed:
-            self._stall_since[side] = now
-            self._stall_start[side] = actual.copy()
-            return
-
-        self._stall_since[side] = None
-
-        if not self._stall_reported[side]:
-            self._stall_reported[side] = True
-            q = self._q[self._arm_idx(side)]
-            lower, upper = self._arm_limits[side]
-            joints = blocking_joints(self._jacobians[side], velocity, q, lower, upper, JOINT_LIMIT_NEAR_RAD)
-
-            if joints:
-                detail = ", ".join(
-                    f"arm_{j}({np.degrees(q[j]):.0f}°, 한도 "
-                    f"{np.degrees(upper[j] if upper[j] - q[j] < q[j] - lower[j] else lower[j]):.0f}°)"
-                    for j in joints
-                )
-                self.events.emit(LogMessage(f"{SIDE_NAMES[side]} {detail} 한도 때문에 그 방향으로 더 못 갑니다."))
-
-        if not settings.IMPEDANCE_ENABLED:
-            self._stall_dir[side] = velocity / speed
-            self._targets[side] = actual.copy()
-            self.events.emit(LogMessage(
-                f"{SIDE_NAMES[side]}이 그 방향으로 막혀 미는 입력을 멈춥니다. 손을 떼거나 방향을 바꾸면 다시 움직입니다."
-            ))
+        self._targets[side] = clamp_lead(target, actual[side], *lead_limits())
 
     def _hold_by_follower(self, leader, follower, mirroring):
         """메인 팔 목표가 따르는 팔이 따라온 만큼(따르는 팔 목표를 메인 팔 쪽으로 되돌린 자세)보다 선행 한도 넘게 앞서지 않게 한다.
 
-        따르는 팔이 관절 한도·충돌 가드로 못 가면 그 목표가 멈추므로 메인 팔도 멈춘다. 정상적으로 따라올 때는
+        따르는 팔이 한도·특이점·충돌 가드로 못 가면 그 목표가 멈추므로 메인 팔도 멈춘다. 정상적으로 따라올 때는
         되돌린 자세가 메인 팔 실제 자세와 같아 원래 선행 한도와 같다.
         """
         leader_start, follower_start = self._follow_anchor
@@ -953,6 +858,200 @@ class Rby1Controller:
             ))
 
         self._targets[leader] = held
+
+    def _arm_jacobian(self, state, side):
+        """state의 FK로 그 팔의 TCP 자코비안(6×7)을 만든다. compute_forward_kinematics 뒤에 부른다."""
+        index = SIDES.index(side) + 1
+        ee_pose = np.array(self._dynamics.compute_transformation(state, 0, index))
+        body = np.asarray(self._dynamics.compute_body_jacobian(state, 0, index))[:, self._arm_idx(side)]
+        return tcp_jacobian(body, ee_pose, settings.TCP_OFFSET_M)
+
+    def _step_joint_ik(self):
+        """팔마다 직전 관절 명령에서 목표 TCP 쪽으로 한 주기 IK를 풀어 관절 명령을 갱신한다.
+
+        1. 손 목표가 먼저인 IK (목표가 움직이는 주기에는 남는 자유도로 팔 모양 비용을 줄인다)
+        2. 속도 조절: 한도·특이점에 다가가는 관절 속도를 남은 거리에 비례하게 제한 (IK 안의 관절별 상하한, 빠져나오기는 그대로)
+        3. 관절 속도 상한(넘으면 해 전체를 같은 비율로)과 가속도 제한
+        """
+        dt = settings.CONTROL_PERIOD_S
+        scale = np.array([settings.LINEAR_VELOCITY] * 3 + [settings.ANGULAR_VELOCITY] * 3) * dt
+        self._set_command_state()
+
+        for index, side in enumerate(SIDES, start=1):
+            q = self._arm_command[side]
+            lower, upper = self._arm_limits[side]
+            current = np.array(self._dynamics.compute_transformation(self._ik_state, 0, index)) @ self._tcp
+            jacobian = self._arm_jacobian(self._ik_state, side)
+            angles, rates = axis_pair_angles(jacobian[3:])
+            # 팔 모양 조정은 목표가 움직이는 주기(마우스·정렬·팔로우)에만 한다. 남은 오차로 판단했더니
+            # 입력이 0인 채 손목이 7초에 9° 흘러 한도에 붙었다(11/19 기록 120~128초, arm_5 92.7→101.8°).
+            moving = not np.allclose(self._targets[side], self._previous_target[side])
+            self._settle(side, moving, current, dt)
+            self._previous_target[side] = self._targets[side].copy()
+            error = pose_error(self._targets[side], current, scale[0], scale[3])
+            moving = moving and np.linalg.norm(error) > 1e-6
+            # 손목만 돌릴 때는 arm_6만 움직인다. 7관절이 회전을 나눠 맡으면 어깨가 같이 돈다.
+            frozen = np.arange(7) < 6 if self._wrist_only[side] else None
+            swivel = None
+
+            if moving and settings.IK_SWIVEL_SPEED_RAD_S > 0.0 and frozen is None and self._swivel_reference[side] is not None:
+                points, point_jacobians = self._swivel_points(side)
+                angle = swivel_angle(*points)
+
+                if angle is not None:
+                    row = swivel_jacobian(points, point_jacobians)
+                    gradient = self._posture_gradient(side, points, point_jacobians, angle, row, angles, rates)
+                    swivel = (row, dt * swivel_rate(np.linalg.svd(jacobian)[2][-1], row, gradient, settings.IK_SWIVEL_SPEED_RAD_S))
+
+            # 한도·특이점에 다가가는 속도는 관절별 상하한으로 IK에 넣는다(나머지 관절로 입력을 따르게).
+            step_lower, step_upper, lower_cause, upper_cause = approach_bounds(q, lower, upper, angles, rates, dt)
+            self._retract_elbow(side, moving, q, upper, current, error, scale[0], dt, step_lower, step_upper)
+
+            def solve(damping):
+                return solve_prioritized(
+                    jacobian, error, q, lower, upper, self._velocity_limits[side] * dt,
+                    settings.IK_POSTURE_WEIGHT, scale, frozen, swivel, damping, (step_lower, step_upper),
+                )[0]
+
+            # 특이점 감쇠는 항상 건다. 특이점 쪽으로 가는 해에만 걸었더니 그 판정이 주기마다 뒤집혀 감쇠 없는 해가
+            # ±120°/s로 튀며 덜컹거렸다(11/19 기록 20~30초, 팔꿈치 -13°). 펴진 팔꿈치에서 빼기는 _retract_elbow가 맡는다.
+            step = solve(singular_damping(np.linalg.svd(jacobian, compute_uv=False)[-1]))
+            step = limit_joint_speed(step, JOINT_SPEED_FRACTION * self._velocity_limits[side] * dt)
+            step = limit_acceleration(step, self._previous_step[side], self._acceleration_limits[side] * dt**2)
+            # 가속도 제한으로 직전 속도를 이어 가도 관절 한도 밖으로는 나가지 않는다(이미 밖이면 더 나가지만 않는다).
+            command = np.clip(q + step, np.minimum(lower, q), np.maximum(upper, q))
+            self._previous_step[side] = command - q
+            self._arm_command[side] = command
+            self._report_slowdown(side, jacobian @ step / scale, error / scale, step, step_lower, step_upper,
+                                  lower_cause, upper_cause)
+
+    def _retract_elbow(self, side, moving, q, upper, current, error, max_position_step, dt, step_lower, step_upper):
+        """팔꿈치(arm_3)가 상한까지 ik_limit_margin_rad 안이고 손을 어깨 쪽으로 당기는 입력이면, 이번 주기 arm_3를
+        굽히는 값으로 묶는다(step_lower, step_upper를 고친다). 나머지 관절은 IK가 손 위치·방향을 맞춘다.
+        팔꿈치가 여유 밖으로 나오면 원래 텔레옵으로 돌아간다."""
+        if upper[3] - q[3] >= settings.IK_LIMIT_MARGIN_RAD:
+            self._retracting[side] = False
+            return
+
+        outward = current[:3, 3] - self._link_position(self._swivel_link_index(side, 0))
+        bend = elbow_retract_step(error[:3], outward / np.linalg.norm(outward), max_position_step, dt) if moving else None
+
+        if bend is None:
+            return
+
+        step_lower[3], step_upper[3] = bend, bend
+
+        if not self._retracting[side]:
+            self._retracting[side] = True
+            self.events.emit(LogMessage(f"{SIDE_NAMES[side]} 팔꿈치가 거의 펴져 있어 팔꿈치를 굽히며 당깁니다."))
+
+    def _report_slowdown(self, side, reached, wanted, step, step_lower, step_upper, lower_cause, upper_cause):
+        """입력 방향으로 명령의 SLOWDOWN_LOG_SCALE도 못 가면, 상하한에 걸린 관절로 어느 한도·특이점 때문인지 한 번 알린다.
+        진행이 SLOWDOWN_RELEASE_SCALE 위로 돌아오면 다음에 다시 알린다."""
+        if wanted @ wanted < 0.01:  # 목표 거리가 한 주기 최대 이동의 10%도 안 되면 판단하지 않는다
+            return
+
+        progress = reached @ wanted / (wanted @ wanted)
+
+        if progress < SLOWDOWN_LOG_SCALE and not self._slowed[side]:
+            at_lower = np.flatnonzero(np.isclose(step, step_lower, atol=1e-9))
+            at_upper = np.flatnonzero(np.isclose(step, step_upper, atol=1e-9))
+            causes = sorted({MARGIN_NAMES[i] for i in [*lower_cause[at_lower], *upper_cause[at_upper]]})
+
+            if causes:
+                self._slowed[side] = True
+                self.events.emit(LogMessage(
+                    f"{SIDE_NAMES[side]} {', '.join(causes)}에 가까워 그 방향으로 느려집니다. 반대쪽으로는 그대로 움직입니다."
+                ))
+        elif progress > SLOWDOWN_RELEASE_SCALE:
+            self._slowed[side] = False
+
+    def _settle(self, side, moving, current, dt):
+        """목표가 움직이는 동안 남은 거리로 기한을 다시 잡고, 목표가 멈춘 채 기한이 지나는 주기에 목표를 지금 명령
+        TCP 자세(current)로 바꾼다. 그 사이 닿았으면 바뀌는 것이 거의 없고, 못 닿았으면 더 쫓지 않고 멈춘다."""
+        left = pose_error(self._targets[side], current, np.inf, np.inf)
+
+        if moving:
+            travel = max(np.linalg.norm(left[:3]) / settings.LINEAR_VELOCITY, np.linalg.norm(left[3:]) / settings.ANGULAR_VELOCITY)
+            self._settle_time_left[side] = travel + SETTLE_TIME_S
+            return
+
+        before = self._settle_time_left[side]
+        self._settle_time_left[side] = before - dt
+
+        if not before > 0.0 >= before - dt:
+            return
+
+        if np.linalg.norm(left[:3]) > SETTLE_LOG_ERROR[0] or np.linalg.norm(left[3:]) > SETTLE_LOG_ERROR[1]:
+            self.events.emit(LogMessage(
+                f"{SIDE_NAMES[side]} 목표에 닿지 못해 지금 자세에서 멈춥니다 "
+                f"(남은 거리 {1000 * np.linalg.norm(left[:3]):.1f} mm, {np.degrees(np.linalg.norm(left[3:])):.1f}°)."
+            ))
+
+        self._targets[side] = current.copy()
+
+    def _posture_gradient(self, side, points, point_jacobians, angle, swivel_row, pair_angles, pair_rates):
+        """팔 모양 비용의 관절 기울기 (7,): 여유도 비용(한도·특이점), 레디에서 벗어난 돌림각,
+        ik_comfort_enabled면 편한 범위 밖으로 나간 양과 레디보다 올라간 팔꿈치."""
+        q = self._arm_command[side]
+        lower, upper = self._arm_limits[side]
+        gradient = settings.IK_MARGIN_WEIGHT * margin_gradient(
+            q, lower, upper, pair_angles, pair_rates, settings.IK_LIMIT_MARGIN_RAD, settings.IK_SINGULAR_MARGIN_RAD
+        )
+        gradient += 2.0 * settings.IK_SWIVEL_READY_WEIGHT * wrap_angle(angle - self._swivel_reference[side]) * swivel_row
+
+        if not settings.IK_COMFORT_ENABLED:
+            return gradient
+
+        gradient += 2.0 * settings.IK_COMFORT_RANGE_WEIGHT * range_excess(q, self._comfort_ranges[side])
+        rise = points[1][2] - points[0][2] - self._elbow_rise_reference[side]
+
+        if rise > 0.0:
+            gradient += (
+                2.0 * settings.IK_ELBOW_RISE_WEIGHT * rise / ELBOW_RISE_SCALE_M**2
+                * (point_jacobians[1][2] - point_jacobians[0][2])
+            )
+
+        return gradient
+
+    def _set_command_state(self):
+        """_ik_state를 지금 관절 명령(몸통은 실제 각도)으로 맞추고 FK를 계산한다."""
+        q = self._q.copy()
+
+        for side in SIDES:
+            q[self._arm_idx(side)] = self._arm_command[side]
+
+        self._ik_state.set_q(q)
+        self._dynamics.compute_forward_kinematics(self._ik_state)
+
+    def _swivel_link_index(self, side, k):
+        """_ik_state에서 그 팔 SWIVEL_LINKS[k](0 어깨, 1 팔꿈치, 2 손목) 링크의 번호."""
+        return 1 + len(SIDES) + SIDES.index(side) * len(SWIVEL_LINKS) + k
+
+    def _link_position(self, index):
+        return np.array(self._dynamics.compute_transformation(self._ik_state, 0, index))[:3, 3]
+
+    def _elbow_rise(self, side):
+        """_ik_state에서 팔꿈치 높이 - 어깨 높이 [m]."""
+        return float(
+            self._link_position(self._swivel_link_index(side, 1))[2] - self._link_position(self._swivel_link_index(side, 0))[2]
+        )
+
+    def _swivel_points(self, side):
+        """_ik_state에서 그 팔 어깨·팔꿈치·손목 위치(base 기준)와 각 점의 3×7 위치 자코비안."""
+        first = self._swivel_link_index(side, 0)
+        points, jacobians = [], []
+
+        for index in range(first, first + len(SWIVEL_LINKS)):
+            pose = np.array(self._dynamics.compute_transformation(self._ik_state, 0, index))
+            body = np.asarray(self._dynamics.compute_body_jacobian(self._ik_state, 0, index))[3:, self._arm_idx(side)]
+            points.append(pose[:3, 3])
+            jacobians.append(pose[:3, :3] @ body)
+
+        return points, jacobians
+
+    def _swivel(self, side):
+        return swivel_angle(*self._swivel_points(side)[0])
 
     def get_feedback(self):
         """teleoperator.send_feedback()에 줄 목표 그리퍼 자세(base 기준 회전 벡터)."""
@@ -981,91 +1080,29 @@ class Rby1Controller:
     def _arm_idx(self, side):
         return self._model.right_arm_idx if side == "right" else self._model.left_arm_idx
 
-    def _wrist_remaining(self, side):
-        """실제 그리퍼에서 목표 그리퍼까지 남은 그리퍼 z축 회전각 [rad]. 손목만 회전 중일 때만 의미가 있다."""
-        return Rotation.from_matrix(self._actual[side][:3, :3].T @ self._targets[side][:3, :3]).as_rotvec()[2]
-
-    def _wrist_joint_target(self, side):
-        """그리퍼 z축 회전만 할 때 arm_6 보조 목표: 지금 arm_6 각도 + 남은 z축 회전각."""
-        return f"{side}_arm_6", float(self._q[self._arm_idx(side)[6]] + self._wrist_remaining(side))
-
-    def _cap_wrist_target(self, side):
-        """손목만 회전 중일 때 arm_6 목표가 한도 여유 안으로 들어가지 않게 목표 회전을 줄인다.
-
-        이미 여유 안에 있으면 밖으로 밀어내지 않고 더 들어가지만 않게 한다.
-        """
-        q6 = self._q[self._arm_idx(side)[6]]
-        lower, upper = self._wrist_limits[side]
-        low = min(lower + WRIST_LIMIT_MARGIN_RAD, q6)
-        high = max(upper - WRIST_LIMIT_MARGIN_RAD, q6)
-        wanted = q6 + self._wrist_remaining(side)
-        # 범위 밖인지로 판정한다. clip 뒤 q6를 빼서 remaining과 ==로 비교하면 반올림 오차 때문에
-        # 한도와 먼 곳에서도 85%가 막힌 것으로 나와 로그가 잘못 떴다.
-        capped = not low <= wanted <= high
-
-        if capped:
-            allowed = np.clip(wanted, low, high) - q6
-            self._targets[side][:3, :3] = (
-                self._actual[side][:3, :3] @ Rotation.from_rotvec([0.0, 0.0, allowed]).as_matrix()
-            )
-
-        if capped and not self._wrist_capped[side]:
-            self.events.emit(LogMessage(f"{SIDE_NAMES[side]} 손목(arm_6)이 한도 근처라 그 방향 회전을 멈춥니다."))
-
-        self._wrist_capped[side] = capped
-
     def _build_command(self):
         body = rby.BodyComponentBasedCommandBuilder()
-        minimum_time = settings.COMMAND_MINIMUM_TIME_S
 
         for side in SIDES:
             header = rby.CommandHeaderBuilder().set_control_hold_time(STREAM_HOLD_TIME_S)
 
             if settings.IMPEDANCE_ENABLED:
                 builder = (
-                    rby.CartesianImpedanceControlCommandBuilder()
+                    rby.JointImpedanceControlCommandBuilder()
                     .set_command_header(header)
-                    .set_minimum_time(minimum_time)
-                    .set_joint_stiffness(settings.ARM_STIFFNESS)
-                    .set_joint_torque_limit(settings.ARM_TORQUE_LIMIT)
-                    .set_joint_damping_ratio(settings.ARM_DAMPING_RATIO)
-                    .set_stop_joint_position_tracking_error(0)
-                    .set_stop_orientation_tracking_error(0)
-                    .set_reset_reference(self._reset_reference)
-                    # 자세 유지(set_nullspace_joint_target)는 넣지 않는다. 레디자세 기준이면 손을 떼도 팔이
-                    # 레디자세 쪽으로 자세를 바꾸려 하고, 세기를 10으로 올리면 어깨(arm_0)가 64~80도 휘둘렸으며
-                    # 비중(cost_weight 0.1~10)은 효과가 없었다 (시뮬레이터, 2026-11-11).
-                    .add_joint_limit(f"{side}_arm_3", *settings.ELBOW_LIMIT_RAD)
-                    .add_target(
-                        "base",
-                        EE_LINKS[side],
-                        self._targets[side] @ self._tcp_inverse,
-                        settings.LINEAR_VELOCITY,
-                        settings.ANGULAR_VELOCITY,
-                        settings.LINEAR_ACCELERATION,
-                        settings.ANGULAR_ACCELERATION,
-                    )
+                    .set_minimum_time(settings.COMMAND_MINIMUM_TIME_S)
+                    .set_position(self._arm_command[side])
+                    .set_stiffness(settings.ARM_STIFFNESS)
+                    .set_torque_limit(settings.ARM_TORQUE_LIMIT)
+                    .set_damping_ratio(settings.ARM_DAMPING_RATIO)
                 )
             else:
                 builder = (
-                    rby.CartesianCommandBuilder()
+                    rby.JointPositionCommandBuilder()
                     .set_command_header(header)
-                    .set_minimum_time(minimum_time)
-                    .add_target(
-                        "base",
-                        EE_LINKS[side],
-                        self._targets[side] @ self._tcp_inverse,
-                        settings.LINEAR_VELOCITY,
-                        settings.ANGULAR_VELOCITY,
-                        settings.ACCELERATION_LIMIT_SCALING,
-                    )
+                    .set_minimum_time(settings.COMMAND_MINIMUM_TIME_S)
+                    .set_position(self._arm_command[side])
                 )
-                # stop_*_tracking_error를 VR 예제처럼 0으로 줘 봤지만 시뮬레이터에서 작은 이동(6 mm)·속도 차이가 없어 기본값을 둔다.
-                # 자세 유지용으로 add_joint_position_target을 관절 0~5에 걸어 봤지만 관절이 그 자리에 묶여
-                # 그리퍼가 전혀 움직이지 않았다 (시뮬레이터, 2026-11-11). 위치 제어에는 자세 유지를 걸지 않는다.
-
-            if self._wrist_only[side]:
-                builder.add_joint_position_target(*self._wrist_joint_target(side))
 
             if side == "right":
                 body.set_right_arm_command(builder)

@@ -4,41 +4,63 @@
 # 주요설정 파라미터
 robot_address: "127.0.0.1:50051" # 로봇 주소. 127.0.0.1:50051은 시뮬레이터, 192.168.30.1:50051은 UPC에서의 사용 IP.
 unlimited_mode: false # 로봇 구동 시 enable 대신 unlimit쓸지 여부
-impedance_enabled: true # 임피던스 활성화 여부. true면 Cartesian 임피던스 제어, false면 Cartesian 위치 제어
+impedance_enabled: false # true면 관절 임피던스 명령, false면 관절 위치 명령
 use_gripper: false # 가상에선 false로 테스트. 실물에선 true
 max_gripper_open: 1000 # 그리퍼를 열었을 때 벌어지는 정도. 0(닫힘)~1000(열림)
 ui_enabled: true 
-log_enabled: false # true 시 logs/ 폴더에 저장
+log_enabled: true # true 시 logs/ 폴더에 저장
 tcp_offset_m: [0.0, 0.0, -0.11] # 역기구학 기준점(TCP) [m]. 그리퍼 몸통(ee_right/ee_left) 좌표계에서의 위치.
 main_arm: right # 트래킹·미러링 시 기준이 되는 팔
+# rby1-sdk 예제(POSE_PRESETS)의 A/M v1.0~1.2 기본 레디자세. 바꾸면 시작할 때 관절 한도·충돌(유효하지 않음, 멈춤)과
+# 특이점·한도 근처·편한 범위(위험, 경고)를 검사한다.
 ready_pose_deg:
-  torso: [0.0, -15.79, 36.58, -0.79, 0.0, 0.0]
-  right_arm: [-10.0, -55.0, -30.0, -105.0, -100.0, 100.0, 150.0]
-  left_arm: [-10.0, 55.0, 30.0, -105.0, 100.0, 100.0, -150.0]
+  torso: [0.0, 45.0, -90.0, 45.0, 0.0, 0.0]
+  right_arm: [0.0, -5.0, 0.0, -120.0, 0.0, 70.0, 0.0]
+  left_arm: [0.0, 5.0, 0.0, -120.0, 0.0, 70.0, 0.0]
 ready_minimum_time_s: 5.0
 
-# Cartesian 공통 파라미터
-linear_velocity: 0.08 # [m/s]
-angular_velocity: 0.5 # [rad/s]
-linear_acceleration: 1.0 # [m/s^2] 임피던스 제어에서 사용
-angular_acceleration: 4.0 # [rad/s^2] 임피던스 제어에서 사용
-acceleration_limit_scaling: 0.8 # 0~1, 위치 제어에서 사용
+# 속도·관절 IK 파라미터. 그리퍼 목표를 이 프로그램이 관절 각도로 풀어 관절 명령으로 보낸다
+# (impedance_enabled면 관절 임피던스, 아니면 관절 위치). 관절 한도는 아래 elbow_limit_rad·arm_2_inward_limit_rad로 좁힌 URDF를 쓴다.
+linear_velocity: 0.1 # 손 최대 이동 속도 [m/s]
+angular_velocity: 0.5 # 손 최대 회전 속도 [rad/s]
+acceleration_limit_scaling: 0.8 # 관절 가속도 한도 = URDF 한도(10 rad/s^2) × 이 값. 0보다 크고 1 이하. 관절 속도가 커지는 쪽만 제한
 command_minimum_time_s: 0.1
-elbow_limit_rad: [-2.6, -0.5]
+elbow_limit_rad: [-2.6, -0.1745] # arm_3 범위 [rad]. 상한 약 -10°(사람도 팔을 펼 때 다 펴지 않음). -1°에서는 다 펴진 자세에 갇혀 뒤로 못 빠져나왔다
+arm_2_inward_limit_rad: 1.571 # arm_2(위팔 돌림)가 몸 안쪽으로 갈 수 있는 관절 각 [rad]. 약 90°. 오른팔은 상한, 왼팔은 하한(부호 반대)
 align_velocity: 0.03 # 축 정렬(키보드 x, y, z)로 따르는 팔이 움직이는 속도 [m/s]. 0보다 크고 linear_velocity 이하.
-# 위치제어 전용 파라미터
-max_target_lead_m: 0.01 # 목표 선행 한도(위치 제어). 목표는 실제 자세보다 이만큼까지만 앞설 수 있다. (제어 주기는 코드에서 100 Hz로 고정)
+torso_enabled: false # 관절 IK에서 몸통 관절도 같이 쓸지. 아직 구현하지 않아 true면 시작할 때 오류로 멈춘다.
+ik_posture_weight: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0] # 관절 변화량 비용(자세 유지). 위치 오차 1000/m, 회전 오차 100/rad 기준
+
+# 관절 한도와 특이점(회전축 쌍 0-2(arm_1)·2-4(arm_3)·4-6(arm_5)이 겹침)에 다가가는 속도는 남은 거리에 비례해 줄어
+# 경계를 넘지 않고 멈춘다(코드 고정값, 20° 앞 100°/s, 10° 앞 50°/s). 멀어지는 움직임은 그대로다.
+# 아래 여유 안으로 들어오면 팔 모양 비용(ik_margin_weight)이 붙고, 레디자세 검사에서 특이점 근처로 경고한다.
+ik_limit_margin_rad: 0.17 # 약 10°
+ik_singular_margin_rad: 0.52 # 약 30°
+
+# 목표 선행 한도. 목표는 실제 자세보다 이만큼까지만 앞설 수 있다. (제어 주기는 코드에서 100 Hz로 고정)
+max_target_lead_m: 0.01
 max_target_lead_rad: 0.35
-# 임피던스 제어 전용 파라미터
+# 임피던스 제어(impedance_enabled) 전용 파라미터
 arm_stiffness: [150.0, 150.0, 150.0, 150.0, 150.0, 150.0, 150.0]
 arm_torque_limit: [40.0, 40.0, 40.0, 30.0, 30.0, 30.0, 30.0]
 arm_damping_ratio: 1.0
 impedance_max_target_lead_m: 0.05
 impedance_max_target_lead_rad: 0.5
-# 막힘 판단(위치 제어). 목표가 선행 한도까지 앞서 있는데 실제 TCP가 입력 방향으로 명령 속도의 이 비율도 못 가는 채
-# 0.3초가 지나면 막힌 것으로 보고, 그 방향 입력을 멈춘다(손을 떼거나 방향을 바꾸면 풀림). 막힌 방향으로 계속 밀면 팔이 흔들린다.
-# 크게 하면 일찍 멈춰 덜 흔들리지만 덜 가고, 작게 하면 더 가지만 더 흔들린다. 0이면 끈다(관절 한도 안내 로그도 안 나옴).
-stall_progress_ratio: 0.3
+
+# 팔 모양: 입력 중에 팔꿈치 돌림각(어깨→손목 축 둘레에서 팔꿈치 위치)을 아래 비용이 줄어드는 쪽으로 바꾼다.
+# 손 자세를 바꾸지 않는 방향으로만 작용해, 손이 가야 할 곳이 우선이다. 돌림각을 바꾸는 최대 속도 [rad/s]. 0이면 끈다.
+ik_swivel_speed_rad_s: 0.3
+ik_margin_weight: 1.0 # 한도·특이점 여유 안으로 들어온 만큼의 비용 (여유에서 멀어지게)
+ik_swivel_ready_weight: 0.3 # 돌림각이 레디자세 값에서 벗어난 만큼의 비용
+# true면 사람 팔 경향 비용(편한 관절 범위, 팔꿈치 높이)도 더한다.
+ik_comfort_enabled: true
+# 편한 관절 범위 [deg]. 오른팔 기준이고 왼팔은 대칭(arm_1·2·4·6 부호 반대)으로 쓴다. 관절 0° 기준으로
+# arm_2는 내회전(오른팔 +) 0~90°, arm_4는 외회전(오른팔 -) 0~90°. 범위 밖으로 나간 만큼 비용이 붙는다.
+ik_comfort_range_deg:
+  2: [0.0, 90.0]
+  4: [-90.0, 0.0]
+ik_comfort_range_weight: 2.0
+ik_elbow_rise_weight: 1.0 # 팔꿈치가 레디자세 높이(어깨 기준)보다 올라간 만큼의 비용
 
 # 충돌관련 파라미터
 collision_check_enabled: false
