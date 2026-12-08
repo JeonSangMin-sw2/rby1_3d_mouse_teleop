@@ -1,11 +1,11 @@
 """SpaceMouse 두 대로 RB-Y1 양팔을 텔레옵한다. 명령: rby1-spacemouse-teleop
 
-순서: 마우스 초기화(터미널) → 로봇 연결·레디자세 → 양팔 Cartesian 스트림.
+순서: 마우스 초기화(터미널) → 로봇 연결·레디자세 → 양팔 관절 IK 스트림.
 설정은 settings.yaml에서 바꾼다. 창을 닫거나 Ctrl+C로 끝낸다.
 키보드 r: 레디자세로 돌아가기, i: 재초기화 (특이점 등으로 멈춘 뒤 fault 지우기 → unlimited → 레디자세),
-m: 미러링, t: 트래킹, x·y·z: 따르는 팔의 그 축 위치를 메인 팔에 맞추기 (y는 좌우 대칭)
+m: 미러링, t: 트래킹 (settings.yaml에서 켰을 때), x·y·z: 따르는 팔의 그 축 위치를 메인 팔에 맞추기 (y는 좌우 대칭)
 (모니터 창에서 바로 누르거나, 터미널에 입력 후 Enter).
-log_enabled면 제어 주기마다 입력·목표·실제 자세·관절 각도를 프로젝트의 logs/에 CSV로 남긴다.
+log_enabled면 제어 주기마다 입력·목표·명령·실제 자세·관절 각도를 프로젝트의 logs/에 CSV로 남긴다 (적용된 설정 값은 같은 이름의 yaml로).
 """
 
 import argparse
@@ -17,6 +17,7 @@ import traceback
 from pathlib import Path
 
 import numpy as np
+import yaml
 from scipy.spatial.transform import Rotation
 
 from . import settings
@@ -41,13 +42,27 @@ def _side_header(side):
         + [f"{side}_raw_fresh"]
         + [f"{side}_input_{key}" for key in TWIST_KEYS]
         + [f"{side}_target_{key}" for key in POSE_KEYS]
+        + [f"{side}_command_{key}" for key in POSE_KEYS]
         + [f"{side}_actual_{key}" for key in POSE_KEYS]
         + [f"{side}_q{index}_deg" for index in range(7)]
         + [f"{side}_lock", f"{side}_frame", f"{side}_gripper_closed"]
     )
 
 
-HEADER = ["time_s", "arm_mode", "blocked", "min_distance_m"] + _side_header("right") + _side_header("left") + ["events"]
+def _ik_header(side):
+    return (
+        [f"{side}_cmd_q{index}_deg" for index in range(7)]
+        + [f"{side}_ik_step{index}_dps" for index in range(7)]
+        + [f"{side}_ik_{key}" for key in ("sigma_min", "damping", "retract", "swivel", "speed_ratio", "accel_clip_dps",
+                                         "accel_active", "accel_yield", "solve_ms", "bounds")]
+    )
+
+
+# IK 열은 원인 조사용으로 뒤에 붙인다. ik_step은 속도·가속도 제한 전 IK 해 [deg/s], swivel은 0 안 씀·1 씀·2 버림,
+# bounds는 다가가는 속도 상하한에 걸린 관절 "관절+/-원인"(원인 0~6 관절 한도, 7~9 회전축 쌍 0-2·2-4·4-6).
+# accel_active·accel_yield는 IK 안 가속도 범위에 걸린·양보한 관절 수, solve_ms는 IK 풀이 시간.
+HEADER = (["time_s", "arm_mode", "blocked", "min_distance_m"] + _side_header("right") + _side_header("left")
+          + _ik_header("right") + _ik_header("left") + ["events"])
 
 
 def _pose_values(pose):
@@ -61,6 +76,10 @@ class RunLog:
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         self.path = (directory / f"teleop_{time.strftime('%Y%m%d_%H%M%S')}.csv").resolve()
+        # 기록을 나중에 비교할 수 있게, 이번 실행에 적용된 설정 값을 같은 이름의 yaml로 남긴다.
+        with open(self.path.with_name(f"{self.path.stem}_settings.yaml"), "w", encoding="utf-8") as file:
+            yaml.safe_dump({key: getattr(settings, key.upper()) for key in settings.KEYS}, file, allow_unicode=True, sort_keys=False)
+
         self._file = open(self.path, "w", newline="", encoding="utf-8")
         self._writer = csv.writer(self._file)
         self._writer.writerow(HEADER)
@@ -93,9 +112,19 @@ class RunLog:
             row.append(int(teleop.raw_fresh[side]))
             row += [f"{v:.4f}" for v in cycle["inputs"][side]]
             row += [f"{v:.5f}" for v in _pose_values(cycle["targets"][side])]
+            row += [f"{v:.5f}" for v in _pose_values(cycle["commands"][side])]
             row += [f"{v:.5f}" for v in _pose_values(cycle["actuals"][side])]
             row += [f"{v:.2f}" for v in np.rad2deg(cycle["arm_q"][side])]
             row += [teleop.locks[side], teleop.frames[side], int(teleop.gripper_closed[side])]
+
+        for side in SIDES:
+            ik = cycle["ik"][side]
+            row += [f"{v:.3f}" for v in np.rad2deg(cycle["arm_command"][side])]
+            row += [f"{v:.2f}" for v in np.rad2deg(ik["solved"])]
+            row += [f"{ik['sigma_min']:.5f}", f"{ik['damping']:.2f}", int(ik["retract"]), ik["swivel"],
+                    f"{ik['speed_ratio']:.3f}", f"{np.rad2deg(ik['accel_clip']):.2f}",
+                    ik["accel_active"], ik["accel_yield"], f"{ik['solve_ms']:.3f}",
+                    " ".join(f"{j}{sign}{cause}" for j, sign, cause in ik["bounds"])]
 
         row.append(" | ".join(events))
         self._writer.writerow(row)

@@ -45,6 +45,7 @@ class StatusUpdated:
     inputs: dict  # side -> 모드 적용 후 base 기준 입력 (x, y, z, rx, ry, rz)
     tcp: object  # 그리퍼 몸통(ee) 좌표계에서 본 TCP 자세 4x4. 몸통 자세 = TCP 자세 @ inv(tcp)
     torso: object  # base 기준 link_torso_5 자세 4x4 (모니터 그림의 기준 좌표계)
+    joint_margins: dict  # side -> 7관절 실제 각도에서 가까운 한도까지 남은 각도 [rad] (좁힌 URDF 기준)
 
 
 @dataclass(frozen=True)

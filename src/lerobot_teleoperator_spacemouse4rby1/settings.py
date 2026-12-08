@@ -21,8 +21,6 @@ KEYS = (
     "ready_minimum_time_s",
     "linear_velocity",
     "angular_velocity",
-    "linear_acceleration",
-    "angular_acceleration",
     "acceleration_limit_scaling",
     "command_minimum_time_s",
     "align_velocity",
@@ -31,11 +29,22 @@ KEYS = (
     "arm_torque_limit",
     "arm_damping_ratio",
     "elbow_limit_rad",
+    "arm_2_inward_limit_rad",
     "max_target_lead_m",
     "max_target_lead_rad",
     "impedance_max_target_lead_m",
     "impedance_max_target_lead_rad",
-    "stall_progress_ratio",
+    "torso_enabled",
+    "ik_posture_weight",
+    "ik_limit_margin_rad",
+    "ik_singular_margin_rad",
+    "ik_swivel_speed_rad_s",
+    "ik_margin_weight",
+    "ik_swivel_ready_weight",
+    "ik_comfort_enabled",
+    "ik_comfort_range_deg",
+    "ik_comfort_range_weight",
+    "ik_elbow_rise_weight",
     "collision_check_enabled",
     "collision_distance_m",
     "collision_release_margin_m",
@@ -48,6 +57,9 @@ KEYS = (
     "ui_enabled",
     "use_gripper",
     "max_gripper_open",
+    "tool_frame_enabled",
+    "mirroring_enabled",
+    "tracking_enabled",
 )
 
 
@@ -71,3 +83,8 @@ globals().update(load())
 
 def ready_pose_rad():
     return {name: np.deg2rad(values) for name, values in READY_POSE_DEG.items()}  # noqa: F821
+
+
+def arm_mode_enabled(mode):
+    """팔로우 모드(mirroring, tracking)를 설정에서 켰는지."""
+    return {"mirroring": MIRRORING_ENABLED, "tracking": TRACKING_ENABLED}[mode]  # noqa: F821

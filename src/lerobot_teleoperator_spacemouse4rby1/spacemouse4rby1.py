@@ -15,7 +15,7 @@ from scipy.spatial.transform import Rotation
 
 from . import settings
 from .config_spacemouse4rby1 import SpaceMouse4Rby1Config
-from .events import EventBus, GripperChanged, ModeChanged
+from .events import EventBus, GripperChanged, LogMessage, ModeChanged
 from .mouse import (
     ARM_MODES,
     AXES,
@@ -211,14 +211,23 @@ class SpaceMouse4Rby1(Teleoperator):
             self.locks[side] = next_mode(LOCK_MODES, self.locks[side])
             self.emit_modes()
         elif event == BUTTON1:
+            if not settings.TOOL_FRAME_ENABLED:
+                self.events.emit(LogMessage("그리퍼 좌표계는 설정에서 꺼져 있습니다 (tool_frame_enabled)."))
+                return
+
             self.frames[side] = next_mode(FRAMES, self.frames[side])
             self.emit_modes()
 
     def handle_key(self, key):
-        """m: 미러링, t: 트래킹. 지금 모드와 같은 키를 다시 누르면 일반으로 돌아간다."""
+        """m: 미러링, t: 트래킹. 지금 모드와 같은 키를 다시 누르면 일반으로 돌아간다. 설정에서 끈 모드는 무시한다."""
         mode = ARM_MODE_KEYS.get(key.lower())
 
         if mode is None:
+            return
+
+        if not settings.arm_mode_enabled(mode):
+            name = "미러링" if mode == "mirroring" else "트래킹"
+            self.events.emit(LogMessage(f"{name}은 설정에서 꺼져 있습니다 ({mode}_enabled)."))
             return
 
         self.arm_mode = "normal" if self.arm_mode == mode else mode

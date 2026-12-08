@@ -41,6 +41,8 @@ STATE_BLOCKS = {
 BLOCK_OFF = "background: #e0e0e0; color: #9e9e9e;"
 BLOCK_STYLE = "border-radius: 4px; padding: 2px 6px; font-weight: bold;"
 SIDE_NAMES = {"right": "오른팔", "left": "왼팔"}
+# 관절 한도 표시등: 한도에 가장 가까운 관절의 남은 각도가 이 값 이상이면 초록, 줄수록 노랑을 거쳐 0에서 빨강 [deg]
+LIMIT_WARN_DEG = 30.0
 SIDE_COLORS = {"right": QtGui.QColor("#ff7f0e"), "left": QtGui.QColor("#9467bd")}
 AXIS_COLORS = (QtGui.QColor("#d62728"), QtGui.QColor("#2ca02c"), QtGui.QColor("#1f77b4"))
 # (분류, ((키, 버튼 글자, 켜짐/꺼짐을 보여주는 팔로우 모드), ...)). 버튼을 누르면 그 키를 누른 것과 같다.
@@ -56,7 +58,7 @@ LOG_WIDTH = 360
 WINDOW_SIZE = (1270, 720)
 MOUSE_SHORTCUTS = (
     ("마우스 왼쪽 버튼", "그 팔 락 바꾸기"),
-    ("마우스 오른쪽 버튼", "그 팔 기준 좌표계 바꾸기"),
+    ("마우스 오른쪽 버튼", "그 팔 기준 좌표계 바꾸기" if settings.TOOL_FRAME_ENABLED else "기준 좌표계 바꾸기 (설정에서 꺼짐)"),
     ("두 버튼 동시에", "그 팔 그리퍼 열기 / 닫기"),
 )
 
@@ -257,10 +259,43 @@ class StateBlocks(QtWidgets.QWidget):
             block.setStyleSheet(BLOCK_STYLE + (self.on if key == current else BLOCK_OFF))
 
 
+def limit_color(margin_deg):
+    """한도까지 남은 각도에 따른 표시등 색: LIMIT_WARN_DEG 이상 초록 → 노랑 → 0 이하 빨강 (색상환 120° → 0°)."""
+    ratio = min(max(margin_deg / LIMIT_WARN_DEG, 0.0), 1.0)
+    return QtGui.QColor.fromHsv(round(120 * ratio), 230, 230)
+
+
+class LimitLights(QtWidgets.QWidget):
+    """팔 하나의 관절 한도 표시등. 관절 0~6 블럭마다 그 관절의 남은 각도로 바탕을 limit_color로 칠한다.
+    남은 각도는 블럭에 마우스를 올리면 보인다."""
+
+    def __init__(self):
+        super().__init__()
+        self.blocks = []
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+
+        for joint in range(7):
+            block = QtWidgets.QLabel(str(joint))
+            block.setAlignment(QtCore.Qt.AlignCenter)
+            block.setStyleSheet(BLOCK_STYLE + BLOCK_OFF)
+            layout.addWidget(block)
+            self.blocks.append(block)
+
+        layout.addStretch(1)
+
+    def set_margins(self, margins):
+        for joint, (block, margin) in enumerate(zip(self.blocks, np.degrees(margins))):
+            block.setStyleSheet(BLOCK_STYLE + f"background: {limit_color(margin).name()}; color: black;")
+            block.setToolTip(f"arm_{joint} 한도까지 {max(margin, 0.0):.0f}°")
+
+
 class ArmPanel(QtWidgets.QGroupBox):
     def __init__(self, side):
         super().__init__(f"{SIDE_NAMES[side]} (메인)" if side == settings.MAIN_ARM else SIDE_NAMES[side])
         self.blocks = {name: StateBlocks(states, color) for name, (states, color) in STATE_BLOCKS.items()}
+        self.limit_lights = LimitLights()
         self.labels = {name: QtWidgets.QLabel("-") for name in ("gripper", "target", "actual", "input")}
         titles = {
             "lock": "락 (왼쪽 버튼)",
@@ -275,6 +310,8 @@ class ArmPanel(QtWidgets.QGroupBox):
 
         for name, blocks in self.blocks.items():
             form.addRow(titles[name], blocks)
+
+        form.addRow("관절 한도 여유", self.limit_lights)
 
         for name, label in self.labels.items():
             if name != "gripper":
@@ -317,6 +354,10 @@ class MonitorWindow(QtWidgets.QWidget):
                 if mode is not None:
                     button.setCheckable(True)
                     self.mode_buttons[mode] = button
+
+                    if not settings.arm_mode_enabled(mode):
+                        button.setEnabled(False)
+                        button.setToolTip(f"settings.yaml의 {mode}_enabled가 false입니다.")
 
         shortcut_layout.addLayout(buttons)
         mouse_form = QtWidgets.QFormLayout()
@@ -424,6 +465,7 @@ class MonitorWindow(QtWidgets.QWidget):
             panel.labels["target"].setText(f"{np.round(event.targets[side][:3, 3], 3)} m")
             panel.labels["actual"].setText(f"{np.round(event.actuals[side][:3, 3], 3)} m")
             panel.labels["input"].setText(" ".join(f"{v:+.2f}" for v in event.inputs[side]))
+            panel.limit_lights.set_margins(event.joint_margins[side])
 
         self.scene.set_state(event.actuals, event.targets, event.tcp, event.torso)
 

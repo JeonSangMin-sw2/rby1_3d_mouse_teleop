@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 
 dependencies = [
-    "lerobot>=0.5.0,<0.7.0",
+    "lerobot>=0.7.0,<0.8.0",
     "rby1-sdk",
     "pyspacemouse==2.1.0",
     "numpy>=2.0.0,<2.3.0",
@@ -19,9 +19,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# LeRobot 0.6 환경에서 텔레옵·녹화 CLI 의존성까지 설치할 때 사용
+# LeRobot 0.7 환경에서 텔레옵·녹화 CLI 의존성까지 설치할 때 사용
 cli = [
-    "lerobot[core_scripts]>=0.6.0,<0.7.0",
+    "lerobot[core_scripts]>=0.7.0,<0.8.0",
 ]
 # rby1-spacemouse-teleop의 모니터 창에 사용
 ui = [
