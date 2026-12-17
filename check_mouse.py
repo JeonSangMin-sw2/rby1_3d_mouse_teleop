@@ -8,11 +8,17 @@ from contextlib import ExitStack
 
 import pyspacemouse
 
-from lerobot_teleoperator_spacemouse4rby1.mouse import button_indices
-
 AXES = ("x", "y", "z", "roll", "pitch", "yaw")
 ACTIVE_THRESHOLD = 0.08
 PRINT_PERIOD_S = 0.1
+# 왼쪽·오른쪽 버튼의 HID 위치 (report, byte, bit). 버튼 번호는 장치 설정마다 다르지만 이 위치는 같다.
+BUTTON_BITS = ((3, 1, 0), (3, 1, 1))
+
+
+def button_indices(device):
+    """장치 버튼 목록에서 왼쪽·오른쪽 버튼의 번호. 텔레옵(rby1_3d_mouse_teleop.py)과 같은 방식이다."""
+    specs = [(spec.channel, spec.byte, spec.bit) for spec in device.info.button_specs]
+    return tuple(specs.index(bits) for bits in BUTTON_BITS)
 
 
 def open_devices(stack, paths):

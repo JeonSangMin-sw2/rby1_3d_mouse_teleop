@@ -1,0 +1,4 @@
+rby1-sdk
+pyspacemouse==2.1.0
+numpy>=2.0.0,<2.3.0
+scipy>=1.14.0,<2.0.0
