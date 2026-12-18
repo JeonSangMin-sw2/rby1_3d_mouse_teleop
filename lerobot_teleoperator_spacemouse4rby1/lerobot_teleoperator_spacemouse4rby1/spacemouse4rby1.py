@@ -35,7 +35,7 @@ class ArmTracker(core.Robot):
     def track(self, twists, dt):
         """One control cycle without sending. Returns the joint positions to command (arm -> 7 angles [rad])."""
         self.update_targets(twists, dt)
-        self.solve()
+        self.solve(dt)
         return {side: arm.sent.copy() for side, arm in self.arms.items()}
 
 

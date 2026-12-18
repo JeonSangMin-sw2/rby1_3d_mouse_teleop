@@ -459,9 +459,10 @@ class ArmIk:
         self.lead = np.zeros(6)  # hand motion sent ahead by velocity compensation [position m; rotation vector rad]
         self.sent = self.command  # joint angles sent to the robot; equals command when velocity compensation is off
 
-    def step(self):
-        """Solve one IK cycle and update command. kinematics must hold both arms' current joint commands."""
-        dt = CONTROL_PERIOD_S
+    def step(self, dt):
+        """Solve one IK cycle covering dt [s] and update command. kinematics must hold both arms' current joint commands."""
+        # Use the time that actually passed. A fixed 10 ms on a 22 ms loop (NVIDIA PC, 12/18) made velocity compensation 2.1× too large.
+        dt = dt if dt > 0.0 else CONTROL_PERIOD_S
         q, lower, upper = self.command, self.lower, self.upper
         scale = np.array([LINEAR_VELOCITY] * 3 + [ANGULAR_VELOCITY] * 3) * dt
         current = self.kinematics.tcp(self.side)
@@ -476,7 +477,7 @@ class ArmIk:
         started = time.perf_counter()
         box = self.step_box(q, lower, upper, self.velocity_limit * dt, (step_lower, step_upper))
         solved = self.solve(jacobian, error, box, None)
-        solved, elbow_angle, elbow_state = self._keep_elbow_side(jacobian, error, box, scale, solved)
+        solved, elbow_angle, elbow_state = self._keep_elbow_side(jacobian, error, box, scale, solved, dt)
         solved, singular_ratio, singular_stop, singular_shrink = self._stop_at_singularity(jacobian, error, box, solved)
         solve_ms = 1000.0 * (time.perf_counter() - started)
 
@@ -508,7 +509,7 @@ class ArmIk:
         }
         self._report_slowdown(jacobian @ step / scale, error / scale, step, step_lower, step_upper, lower_cause, upper_cause)
 
-    def _keep_elbow_side(self, jacobian, error, box, scale, solved):
+    def _keep_elbow_side(self, jacobian, error, box, scale, solved, dt):
         """If the elbow would leave the ELBOW_SIDE half, re-solve with a swivel term that holds it at the boundary (horizontal).
 
         Returns (joint step, current swivel rad or None, state). State 0 unchanged, 1 held, 2 not held because it changed hand motion.
@@ -533,7 +534,7 @@ class ArmIk:
         change = np.copysign(np.pi / 2, predicted) - current
 
         if abs(current) > np.pi / 2:
-            limit = self.ELBOW_RETURN_SPEED * CONTROL_PERIOD_S
+            limit = self.ELBOW_RETURN_SPEED * dt
             change = float(np.clip(change, -limit, limit))
 
         held, dropped = self.solve_prioritized(jacobian, error, box, scale, (row, change))
@@ -1298,7 +1299,7 @@ class Robot:
         if self._stream.is_done():
             raise RobotStopped(self._stop_reason())
 
-        self.solve()
+        self.solve(dt)
 
         try:
             self._stream.send_command(self._build_command())
@@ -1339,12 +1340,12 @@ class Robot:
 
         return actuals
 
-    def solve(self):
-        """Solve one IK cycle for both arms from the current joint commands."""
+    def solve(self, dt):
+        """Solve one IK cycle covering dt [s] for both arms from the current joint commands."""
         self._set_command_state()
 
         for side, arm in self.arms.items():
-            arm.step()
+            arm.step(dt)
 
     def record_cycle(self, twists, actuals):
         """Keep this cycle's values for the monitor and run log."""
