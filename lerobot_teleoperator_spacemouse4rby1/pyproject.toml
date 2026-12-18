@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=71", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lerobot_teleoperator_spacemouse4rby1"
+version = "0.2.0"
+description = "Dual SpaceMouse teleoperator for RB-Y1 on LeRobot, with an Rby1 follower that can record force/torque"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "lerobot>=0.7.0,<0.8",
+    "lerobot_robot_rby1>=0.3.1",
+    "rby1-sdk",
+    "pyspacemouse==2.1.0",
+    "numpy>=2.0.0,<2.3.0",
+    "scipy>=1.14.0,<2.0.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["lerobot_teleoperator_spacemouse4rby1*"]

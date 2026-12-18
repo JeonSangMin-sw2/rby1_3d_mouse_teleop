@@ -1,23 +1,25 @@
-# RB-Y1 3D 마우스 텔레옵
+# RB-Y1 3D Mouse Teleop
 
-3D 마우스(3Dconnexion SpaceMouse) 두 대로 Rainbow Robotics RB-Y1의 양팔을 조작합니다.
-`rby1_3d_mouse_teleop.py` 파일 하나로 로봇 연결, 레디자세, 텔레옵, 터미널 모니터까지 실행됩니다.
+Control both arms of a Rainbow Robotics RB-Y1 with two 3D mice (3Dconnexion SpaceMouse).
+The single file `examples/rby1_3d_mouse_teleop.py` handles the robot connection, ready pose, teleop, and terminal monitor.
+The same teleop is also available as a [LeRobot](#lerobot) teleoperator for recording datasets.
 
-| 파일 | 하는 일 |
+| File | Purpose |
 |---|---|
-| `rby1_3d_mouse_teleop.py` | 텔레옵 전체. 설정은 파일 맨 위에 있습니다 |
-| `check_mouse.py` | 마우스가 인식되고 입력이 들어오는지 확인 (로봇은 쓰지 않음) |
-| `requirements.txt` | 설치할 파이썬 패키지 |
+| `examples/rby1_3d_mouse_teleop.py` | The whole standalone teleop. Settings are at the top of the file |
+| `check_mouse.py` | Checks that the mice are detected and send input (does not use the robot) |
+| `requirements.txt` | Python packages to install for the standalone teleop |
+| `lerobot_teleoperator_spacemouse4rby1/` | LeRobot plugin: teleoperator `spacemouse4rby1` and robot `rby1_ft`. It holds a copy of the standalone file |
 
-## 순서
+## Steps
 
-1. [설치](#1-설치)
-2. [3D 마우스 준비](#2-3d-마우스-준비): 연결 → 접근 권한 → `check_mouse.py`로 확인
-3. [실행](#3-실행)
+1. [Installation](#1-installation)
+2. [3D mouse setup](#2-3d-mouse-setup): connect → access permissions → check with `check_mouse.py`
+3. [Running](#3-running)
 
-## 1. 설치
+## 1. Installation
 
-Ubuntu, Python 3.12에서 씁니다.
+Used on Ubuntu with Python 3.12.
 
 ```bash
 sudo apt install libhidapi-dev python3.12-venv
@@ -43,29 +45,29 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-로봇 UPC처럼 이미 `rby1-sdk`가 설치된 환경이면 가상환경을 만들지 않고 그 환경에서 빠진 것만 설치해도 됩니다.
+If `rby1-sdk` is already installed (e.g. on the robot UPC), you can skip the virtual environment and install only what is missing.
 
 ```bash
 pip install pyspacemouse==2.1.0 scipy
 ```
 
-## 2. 3D 마우스 준비
+## 2. 3D mouse setup
 
-마우스를 처음 쓰는 PC에서 한 번만 하면 됩니다.
+Needed only once per PC.
 
-### 2-1. 연결
+### 2-1. Connect
 
-[SpaceMouse Wireless (Bluetooth Edition)](https://3dconnexion.com/us/product/spacemouse-wireless/) 두 대를 USB 케이블, 블루투스,
-동글(3Dconnexion Universal Receiver) 중 하나로 연결합니다. ([사용 설명서](https://3dconnexion.com/manuals/spacemouse-wireless/en/Manual_3Dconnexion-SpaceMouse-Wireless_BT_EN.pdf))
+Connect two [SpaceMouse Wireless (Bluetooth Edition)](https://3dconnexion.com/us/product/spacemouse-wireless/) units by USB cable, Bluetooth,
+or dongle (3Dconnexion Universal Receiver). ([User manual](https://3dconnexion.com/manuals/spacemouse-wireless/en/Manual_3Dconnexion-SpaceMouse-Wireless_BT_EN.pdf))
 
 > [!CAUTION]
-> 동글로 쓰려면 먼저 Windows나 macOS에서 [3DxWare 드라이버](https://3dconnexion.com/drivers/)를 설치하고 마우스를 동글에
-> 등록(페어링)해야 합니다. 리눅스에서는 등록할 수 없습니다. 등록하지 않은 동글은 인식은 되지만 입력이 들어오지 않습니다.
+> To use the dongle, first install the [3DxWare driver](https://3dconnexion.com/drivers/) on Windows or macOS and pair the mice
+> with the dongle. Pairing is not possible on Linux. An unpaired dongle is detected but sends no input.
 
-### 2-2. 접근 권한
+### 2-2. Access permissions
 
-기본 상태에서는 마우스 장치(`/dev/hidraw*`)를 root만 열 수 있어 `Failed to open device` 오류가 납니다.
-3Dconnexion 장치에 접근 권한을 주는 규칙을 추가합니다.
+By default only root can open the mouse device (`/dev/hidraw*`), which gives a `Failed to open device` error.
+Add a rule that grants access to 3Dconnexion devices.
 
 ```bash
 echo 'KERNEL=="hidraw*", KERNELS=="*:256F:*", MODE="0660", GROUP="plugdev", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/99-spacemouse.rules
@@ -75,7 +77,7 @@ echo 'KERNEL=="hidraw*", KERNELS=="*:256F:*", MODE="0660", GROUP="plugdev", TAG+
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-사용자가 `plugdev` 그룹에 있는지 봅니다. 출력에 `plugdev`가 없으면 아래 명령으로 추가하고 **로그아웃 후 다시 로그인**합니다.
+Check that your user is in the `plugdev` group. If `plugdev` is not in the output, add it with the command below and **log out and back in**.
 
 ```bash
 groups
@@ -85,141 +87,205 @@ groups
 sudo usermod -aG plugdev $USER
 ```
 
-마우스(또는 동글)를 다시 꽂은 뒤 `crw-rw----`, `root plugdev`로 보이는 줄이 있으면 적용된 것입니다.
+Replug the mouse (or dongle). If a line shows `crw-rw----` and `root plugdev`, the rule is applied.
 
 ```bash
 ls -l /dev/hidraw*
 ```
 
-### 2-3. 확인
+### 2-3. Check
 
 ```bash
 python check_mouse.py
 ```
 
-감지된 마우스를 보여 준 뒤 6축 값과 버튼을 0.1초마다 출력합니다. 마우스를 움직일 때 값이 바뀌고 `입력 중`이 나오면 됩니다.
-두 대를 각각 움직여 보고 `Ctrl+C`로 끝냅니다. 동글 하나가 장치 여러 개로 보이는 것은 정상입니다.
+It lists the detected mice, then prints the 6 axis values and buttons every 0.1 s. Moving a mouse should change the values and show `active`.
+Move each of the two mice, then quit with `Ctrl+C`. One dongle showing up as several devices is normal.
 
-### 2-4. 안 될 때
+### 2-4. Troubleshooting
 
-| 증상 | 확인할 것 |
+| Symptom | What to check |
 |---|---|
-| `연결된 SpaceMouse를 찾지 못했습니다` | 케이블·동글이 꽂혀 있는지, 마우스 전원이 켜져 있는지 |
-| `열기 실패 … 권한이 없습니다` | [2-2](#2-2-접근-권한)의 규칙과 `plugdev` 그룹. SSH로 실행하면 `plugdev` 그룹이 꼭 필요합니다 |
-| 인식은 되는데 값이 계속 0 | 마우스 전원, 동글 등록 여부, 다른 PC에 블루투스로 연결돼 있지 않은지 |
-| 다시 꽂으니 권한이 사라짐 | `sudo chmod`로 바꾼 권한은 남지 않습니다. 2-2의 규칙을 쓰세요 |
+| `No SpaceMouse found` | Cable or dongle plugged in, mouse powered on |
+| `Open failed … no read/write permission` | The rule in [2-2](#2-2-access-permissions) and the `plugdev` group. The `plugdev` group is required when running over SSH |
+| Detected, but values stay 0 | Mouse power, whether the dongle is paired, whether the mouse is connected to another PC over Bluetooth |
+| Permission lost after replugging | Permissions changed with `sudo chmod` do not persist. Use the rule in 2-2 |
 
-## 3. 실행
+## 3. Running
 
 > [!WARNING]
-> 로봇이 움직입니다. 주변을 비우고 비상정지 스위치 위치를 확인하세요. 팔끼리 부딪히거나 몸통에 부딪혀도 막지 않습니다.
+> The robot will move. Clear the area and locate the emergency stop. Arm-to-arm and arm-to-body collisions are not prevented.
 
-시뮬레이터 (같은 PC에서 실행 중일 때):
-
-```bash
-python rby1_3d_mouse_teleop.py --address 127.0.0.1:50051 --mode position --no_gripper
-```
-
-실물 (로봇 UPC에서):
+Simulator (running on the same PC):
 
 ```bash
-python rby1_3d_mouse_teleop.py --address 192.168.30.1:50051 --mode impedance
+python examples/rby1_3d_mouse_teleop.py --address 127.0.0.1:50051 --model m --mode position --no_gripper
 ```
 
-| 옵션 | 뜻 |
+Real robot (on the robot UPC):
+
+```bash
+python examples/rby1_3d_mouse_teleop.py --address 192.168.30.1:50051 --model a --mode impedance
+```
+
+| Option | Meaning |
 |---|---|
-| `--address` | 로봇 주소. 안 주면 시뮬레이터(`127.0.0.1:50051`) |
-| `--mode` | `position` 관절 위치(기본), `impedance` 관절 임피던스 |
-| `--no_gripper` | 그리퍼를 쓰지 않음. 시뮬레이터이거나 그리퍼가 없을 때 붙입니다. 안 붙이면 시작할 때 그리퍼가 양 끝까지 움직입니다(homing) |
-| `--log` | [실행 기록](#실행-기록)을 `logs/`에 남김. 안 붙이면 남기지 않습니다 |
+| `--address` | Robot address. Defaults to the simulator (`127.0.0.1:50051`) |
+| `--model` | Robot model `a` or `m`. Required. The simulator is `m`. It is not read back from the robot, so give the right one |
+| `--mode` | `position` joint position (default), `impedance` joint impedance |
+| `--no_gripper` | Do not use the grippers. Add it for the simulator or when there are no grippers. Without it, the grippers move to both ends at startup (homing) |
+| `--log` | Write a [run log](#run-log) to `examples/logs/`. Nothing is written without it |
 
-실행하면 이 순서로 진행됩니다.
+A run goes in this order.
 
-1. **마우스 초기화:** 안내에 따라 오른팔에 쓸 마우스를 **로봇이 앞으로 가길 원하는 방향**으로 0.5초 밀고 뗍니다. 왼팔도 같은 방법으로 합니다.
-   먼저 민 마우스가 오른팔 마우스가 됩니다. 대각선으로 밀면 다시 하라고 안내합니다.
-2. **로봇 연결과 레디자세 이동:** 약 5초 걸립니다. 이동 중 `Ctrl+C`를 누르면 이동을 취소하고 끝냅니다.
-3. **텔레옵:** 모니터 화면이 뜨고 마우스대로 팔이 움직입니다.
+1. **Mouse initialization:** As prompted, push the mouse for the right arm **in the direction you want the robot's forward to be** for 0.5 s, then release. Do the same for the left arm.
+   The first mouse pushed becomes the right-arm mouse. A diagonal push asks you to try again.
+2. **Robot connection and move to ready pose:** Takes about 5 s. Pressing `Ctrl+C` during the move cancels it and exits.
+3. **Teleop:** The monitor screen appears and the arms follow the mice.
 
-끝내면 명령을 멈추고 연결을 끊습니다. 로봇 전원과 서보는 끄지 않습니다.
+On exit it stops commanding and disconnects. Robot power and servos are left on.
 
-### 조작
+### Controls
 
-| 입력 | 동작 |
+| Input | Action |
 |---|---|
-| 마우스 밀기 / 들기·누르기 | 손 이동 (앞뒤·좌우 / 위아래) |
-| 마우스 비틀기·기울이기 | 손 회전 |
-| 마우스 왼쪽 버튼 | 그 팔의 락 변경: 없음 → 포지션락(이동 막음) → 회전락(회전 막음) |
-| 마우스 두 버튼 동시에 | 그 팔 그리퍼 열기 / 닫기 |
-| 키보드 `r` | 양팔 레디자세로 돌아가기 |
-| 키보드 `i` | 재초기화 (로봇이 스스로 제어를 멈췄을 때만). 이후 끝낼 때까지 unlimited 모드로 제어합니다 |
-| 키보드 `Ctrl+C` | 종료 |
+| Push mouse / lift·press | Move hand (forward-back·left-right / up-down) |
+| Twist·tilt mouse | Rotate hand |
+| Mouse left button | Cycle that arm's lock: none → position lock (no translation) → rotation lock (no rotation) |
+| Both mouse buttons together | Open / close that arm's gripper |
+| Keyboard `r` | Return both arms to the ready pose |
+| Keyboard `i` | Reinitialize (only when the robot has stopped control on its own). Control then runs in unlimited mode until exit |
+| Keyboard `Ctrl+C` | Quit |
 
-키보드는 Enter 없이 바로 누릅니다.
+Keys act immediately, without Enter.
 
-### 모니터 화면
+### Monitor screen
 
-| 줄 | 뜻 |
+| Line | Meaning |
 |---|---|
-| 상태, 제어 주기 | `정상`이 아니면 빨강. 주기는 10 ms가 정상 |
-| 속도 보상 | 임피던스 속도 보상으로 앞서 보낸 손 이동. 꺼져 있으면 0 |
-| 걸린 필터 | 지금 그 팔의 움직임을 바꾸고 있는 필터 |
-| 손 위치 | 명령-실제는 로봇이 명령보다 늦은 양, 목표-실제는 마우스 목표가 앞서 있는 양 |
-| 명령 / 실제 / 명령-실제 | 관절별 각도 [deg] |
-| 특이점까지 | 특이점에서 겹치는 두 회전축 사이 각. 0°에 가까울수록 특이점. 15° 안이면 노랑, 5° 안이면 빨강 |
-| 팔꿈치 돌림각 | 어깨→손목 축 둘레에서 팔꿈치가 있는 각. 0° 위, ±180° 아래. `ELBOW_SIDE`로 붙잡는 중이면 노랑, 손 목표 때문에 못 붙잡으면 빨강 |
+| State, control period | Red unless `running`. A 10 ms period is normal |
+| Velocity comp | Hand motion sent ahead by impedance velocity compensation. 0 when off |
+| Engaged filters | Filters currently changing that arm's motion |
+| Hand position | Command-actual is how far the robot lags the command; target-actual is how far the mouse target is ahead |
+| Command / actual / command-actual | Per-joint angle [deg] |
+| Singularity | Required joint speed: the joint speed needed in the worst direction at full mouse deflection ÷ URDF limit (about 0.26× at the simulator ready pose). Yellow above 80% of the stop boundary, red while stopping or reducing motion. Axis gap is the angle between the two rotation axes that align at the singularity (reference only) |
+| Elbow swivel angle | Angle of the elbow around the shoulder→wrist axis. 0° up, ±180° down. Yellow while held by `ELBOW_SIDE`, red when the hand target prevents holding it |
 
-## 설정
+## Settings
 
-`rby1_3d_mouse_teleop.py` 맨 위의 값을 바꿉니다. 값마다 설명이 있고, 잘못된 값이면 로봇을 움직이기 전에 멈춥니다.
-자주 바꾸는 것은 `LINEAR_VELOCITY`·`ANGULAR_VELOCITY`(손 속도), `ARM_STIFFNESS`·`ARM_TORQUE_LIMIT`(임피던스 게인),
-`READY_POSE_DEG`(레디자세), `COMMAND_MINIMUM_TIME_S`(명령 최소 시간)입니다.
+Change the values at the top of `examples/rby1_3d_mouse_teleop.py`. Each value is documented, and invalid values stop the program before the robot moves.
+Commonly changed: `LINEAR_VELOCITY`·`ANGULAR_VELOCITY` (hand speed), `ARM_STIFFNESS`·`ARM_TORQUE_LIMIT` (impedance gains),
+`READY_POSE_DEG` (ready pose), `COMMAND_MINIMUM_TIME_S` (command minimum time).
 
-`HOLD_ON_RELEASE`(기본 `True`)면 마우스를 떼는 순간 손이 그 자리에 멈춥니다. 대신 로봇이 늦어 있던 만큼 덜 갑니다.
-`False`면 떼어도 마우스로 보낸 목표까지 마저 갑니다.
+The hand target moves only with mouse input. If the robot lags and the actual hand drifts sideways, the target does not follow it.
+`TARGET_STEP_LIMIT_M`·`TARGET_STEP_LIMIT_RAD` (default 3 cm, 0.35 rad, shared by position and impedance) is how far the target may lead the actual hand in the input direction.
+At full deflection the needed lead is robot lag × max speed (in the simulator about 10 mm for position, about 20 mm for impedance), so raise it together with `LINEAR_VELOCITY`·`ANGULAR_VELOCITY`.
+It is not a per-cycle change; past this limit, input in that direction stops accumulating. Pushing the other way discards what had accumulated in the old direction.
 
-`ELBOW_SIDE`(기본 `"down"`)는 팔꿈치가 어깨→손목 축 둘레에서 아래쪽 반에만 머물게 합니다. 경계는 수평입니다.
-`"up"`이면 위쪽 반, `None`이면 끕니다. 손 목표가 먼저라서, 손을 그 자리에 두려면 팔꿈치가 넘어가야 하는 자세에서는 넘어갑니다.
+On mouse release, position mode discards what it has not yet travelled in the last input direction and stops where it is.
+Impedance mode does not discard it and finishes moving to the target sent by the mouse (about 6–7 mm after release). Discarding it makes the arm coast further on inertia and get pulled back, causing a jerk.
 
-### 임피던스 속도 보상
+`ELBOW_SIDE` (default `"down"`) keeps the elbow in the lower half around the shoulder→wrist axis. The boundary is horizontal.
+`"up"` keeps it in the upper half, `None` turns it off. The hand target comes first, so the elbow crosses over when the hand can only stay in place that way.
 
-임피던스는 명령과 실제 각도가 벌어져야 힘을 내서 위치 제어보다 늦게 따라옵니다. 늦은 만큼은 손을 뗄 때 덜 가는 양이 됩니다.
-`IMPEDANCE_LINEAR_LEAD_S`·`IMPEDANCE_ANGULAR_LEAD_S`를 0보다 크게 하면, 명령 손 속도 × 그 시간만큼 앞선 자세(손 공간 직선 위)를 보내 지연을 줄입니다.
-기본은 0.3초로, 시뮬레이터(강성 150)에 맞춘 값입니다. 이때 지연이 약 0.45초에서 0.11~0.19초로 줄었습니다.
-시뮬레이터는 관절 관성·감쇠가 커서 실물과 다르므로, **실물이나 다른 로봇에서는 아래처럼 다시 맞춥니다.**
+### Impedance velocity compensation
 
-1. 두 값을 0으로 바꿔 실행해, 마우스를 끝까지 민 채 모니터의 `명령-실제` mm를 봅니다.
-2. 지연 ≈ `명령-실제` ÷ `LINEAR_VELOCITY`입니다. 예: 45 mm ÷ 0.1 m/s = 0.45초.
-3. 그 지연보다 작은 값부터 넣어 봅니다. 지연보다 크면 멈추거나 방향을 바꿀 때 목표를 넘어갑니다.
+Impedance only produces force once command and actual angles diverge, so it follows later than position control. The lag becomes a shortfall when you release the mouse.
+Setting `IMPEDANCE_LINEAR_LEAD_S`·`IMPEDANCE_ANGULAR_LEAD_S` above 0 sends a pose ahead by commanded hand velocity × that time (on a straight line in hand space) to reduce the lag.
+The default is 0.3 s, tuned for the simulator (stiffness 150). There it cut the lag from about 0.45 s to 0.11–0.19 s.
+The simulator has large joint inertia and damping and differs from the real robot, so **retune as below on the real robot or another robot.**
 
-### 필터
+1. Run with both values set to 0, hold the mouse at full deflection, and read `command-actual` mm on the monitor.
+2. Lag ≈ `command-actual` ÷ `LINEAR_VELOCITY`. Example: 45 mm ÷ 0.1 m/s = 0.45 s.
+3. Start with a value smaller than that lag. A value larger than the lag overshoots the target when stopping or changing direction.
 
-`FILTERS`에서 하나씩 켜고 끕니다. **지금은 하나씩 확인하려고 모두 꺼 두었습니다.**
+### Singularity stop
 
-| 번호 | 이름 | 하는 일 |
+Not a filter; always on. Motion does not slow near a singularity; it stops only the motion toward it at the boundary. Input moving away responds immediately.
+When stopping, it scales each mouse input axis (x, y, z, rx, ry, rz) down to meet the boundary, so it never moves in an uncommanded or opposite direction. Every cycle it recomputes the singular values of the solved pose and reduces that cycle's motion if the boundary is crossed.
+The boundary is `SINGULAR_STOP_SPEED_RATIO` (default 1.0). The arm will not enter a pose where the joint speed needed in the worst direction at full mouse deflection
+exceeds this multiple of the URDF limit. Lower stops earlier near a singularity; higher goes further in, but URDF speed clipping can bend the hand path.
+Changing `LINEAR_VELOCITY`·`ANGULAR_VELOCITY` changes where the same boundary stops. The elbow (arm_3) is not narrowed separately and uses the URDF limit.
+
+### Filters
+
+Turn each on or off in `FILTERS`. **Both are currently on.**
+
+| No. | Name | Purpose |
 |---|---|---|
-| 1 | `joint_speed_cap` | 관절 속도가 URDF 한도의 30%를 넘으면 손 전체를 느리게 |
-| 2 | `accel_limit` | 관절 속도가 급히 변하지 않게 |
-| 3 | `joint_limit_slowdown` | 관절 한도에 다가갈수록 그 관절을 느리게 |
-| 4 | `singular_damping` | 특이점 바로 앞에서 관절이 튀지 않게 |
-| 5 | `singular_slowdown` | 특이점에 다가가는 관절을 느리게. 켜면 손목이 arm_5 = 0°를 넘지 못해 회전이 막힙니다 |
-| 6 | `elbow_retract` | 팔이 거의 펴졌을 때 당기면 팔꿈치부터 굽힘 |
-| 7 | `posture` | 남는 자유도로 팔꿈치를 돌려 한도·특이점을 피함 |
-| 8 | `settle` | 손을 뗀 뒤 목표에 닿지 못하면 그 자리에서 멈춤 |
-| 9 | `joint_lead` | 임피던스 전용. 관절 명령이 토크 한도로 낼 수 있는 것보다 앞서지 않게 |
-| 10 | `axis_filter` | 마우스에서 작게 밀린 축 무시 |
-| 11 | `curve` | 조금 밀면 더 천천히 (감도 곡선) |
+| 1 | `impedance_joint_speed_cap` | Impedance only. When a joint speed exceeds URDF limit × `IMPEDANCE_MAX_JOINT_SPEED_RATIO` (default 0.15), slows the whole hand by the same ratio. Prevents the command running ahead and the arm catching up in a burst. 0.15 is tuned for the simulator; retune from logs on the real robot |
+| 2 | `joint_limit_slowdown` | Slows a joint as it approaches its limit. With it off, the wrist hit its limit at 22°/s in the simulator (2–5°/s with it on) |
 
-모두 꺼도 관절 한도, URDF 최대 관절 속도, 목표 앞섬 한도(`MAX_TARGET_LEAD_*`), 마우스 데드존은 남습니다.
+The sensitivity curve is not a filter and always applies. Small pushes move more slowly; full deflection gives max speed unchanged.
+The larger `TRANSLATION_CURVE_TEMPERATURE` (default 10, half push gives 23%) and `ROTATION_CURVE_TEMPERATURE` (default 6), the stronger the curve; 0 gives output proportional to the push.
+
+Acceleration limiting, elbow-bend retreat, arm shape adjustment, stop cleanup, per-joint lead limit, and the mouse axis filter were removed. Singularity stop and the joint speed cap took over their roles,
+they never triggered in the simulator, or they did not fit the current structure (acceleration limiting crossed the singularity boundary, and in impedance mode the joints drifted with zero input).
+
+With everything off, joint limits, URDF max joint speed, singularity stop, the target lead limit (`TARGET_STEP_LIMIT_*`), mouse dead zone, and the sensitivity curve still apply.
 
 > [!CAUTION]
-> 필터를 모두 끈 상태는 시뮬레이터에서만 쓰세요. 시뮬레이터가 아닌 주소로 실행하면 꺼진 필터를 보여 주고 `yes`를 입력받습니다.
+> Use the all-filters-off state only in the simulator. Running against a non-simulator address shows the disabled filters and asks you to type `yes`.
 
-## 실행 기록
+## Run log
 
-`--log`를 붙여 실행하면 `logs/teleop_<시각>.csv`에 주기마다 입력, 목표·명령·실제 손 자세, 관절 각도, IK 상태를 남기고,
-그때의 설정을 `logs/teleop_<시각>_settings.yaml`로 함께 남깁니다. `logs/`는 git에 올리지 않습니다.
+Running with `--log` writes per-cycle input, target·command·actual hand pose, joint angles, and IK state to `examples/logs/teleop_<time>.csv`,
+together with the settings at that time in `examples/logs/teleop_<time>_settings.yaml`. `logs/` is not committed to git.
 
-## 참고 프로젝트
+## LeRobot
 
-- [rby1-sdk](https://github.com/RainbowRobotics/rby1-sdk) (`examples/python/35_leader_arm_teleop_with_monitor.py`의 실행 방식을 따름)
+`lerobot_teleoperator_spacemouse4rby1/` is a LeRobot plugin. It needs Python 3.12, LeRobot 0.7 and `lerobot_robot_rby1` 0.3.1 or later
+([rby1-lerobot](https://github.com/RainbowRobotics/rby1-lerobot)). Install it in that environment:
+
+```bash
+pip install -e lerobot_teleoperator_spacemouse4rby1
+```
+
+| Name | What it is |
+|---|---|
+| Teleoperator `spacemouse4rby1` | Same mouse handling, IK and filters as the standalone teleop, run in a 100 Hz background thread. The action is the joint positions of both arms (`right_arm_0.pos` …) and, with `use_gripper`, the grippers (`right_gripper_0.pos`, 1 open / 0 closed). Pair it with `Rby1` in `action_mode="joint"` |
+| Robot `rby1_ft` | `lerobot_robot_rby1.Rby1` plus `use_ft_sensor`, which adds `<side>_ft.force_x…torque_z` to the observation |
+
+The dataset records what the follower robot reports: actual joint positions always, and grippers (`use_gripper`), cameras (`cameras`)
+and force/torque (`use_ft_sensor`) when enabled. The action is the joint positions the teleoperator sent.
+
+Simulator example (teleop only):
+
+```bash
+lerobot-teleoperate --robot.type=rby1_ft --robot.address=127.0.0.1:50051 --robot.model=m --robot.use_gripper=false \
+  --teleop.type=spacemouse4rby1 --teleop.robot_address=127.0.0.1:50051 --teleop.robot_model=m --teleop.use_gripper=false --fps=30
+```
+
+Recording on the real robot:
+
+```bash
+lerobot-record --robot.type=rby1_ft --robot.address=192.168.30.1:50051 --robot.model=a --robot.use_ft_sensor=true \
+  --teleop.type=spacemouse4rby1 --teleop.robot_address=192.168.30.1:50051 --teleop.robot_model=a \
+  --dataset.repo_id=<user>/<name> --dataset.single_task="<task>" --dataset.fps=30
+```
+
+Things to know:
+
+- The teleoperator only reads the robot state. Power, ready pose and commands belong to the follower robot, which sends the latest action at the dataset rate.
+- `--teleop.robot_model` is required and never detected, like `--model`.
+- Gripper, impedance on/off and impedance gains in the teleoperator default to the `Rby1Config` defaults, so they follow changes there.
+  If you override `--robot.use_gripper`, `--robot.use_joint_impedance` or `--robot.joint_impedance_arm_*`, pass the same value to `--teleop.*`.
+- Keep `--robot.use_torso=false` (the default); the teleoperator produces no torso action.
+- LeRobot connects the teleoperator before the robot. The teleoperator therefore starts tracking on the first action, after the robot reached its ready pose.
+- The follower ramps its command minimum time from 5 s down to 0.07 s over the first 5 s, so the arms follow slowly right after start.
+- Values tuned on the standalone teleop at 100 Hz commands (velocity compensation 0.3 s, `IMPEDANCE_MAX_JOINT_SPEED_RATIO`) may need retuning, since the robot now receives commands at the dataset rate.
+- `rby1_ft` with `use_ft_sensor=true` refuses to start if the sensor values do not fit a float32 dataset. The simulator has no FT sensor and fails this check.
+- The plugin holds a copy of `examples/rby1_3d_mouse_teleop.py`. After changing the example, check and update the copy:
+
+```bash
+python lerobot_teleoperator_spacemouse4rby1/check_sync.py
+```
+
+```bash
+python lerobot_teleoperator_spacemouse4rby1/check_sync.py --update
+```
+
+## Reference projects
+
+- [rby1-sdk](https://github.com/RainbowRobotics/rby1-sdk) (follows how `examples/python/35_leader_arm_teleop_with_monitor.py` is run)
 - [PySpaceMouse](https://spacemouse.kubaandrysek.cz/)
