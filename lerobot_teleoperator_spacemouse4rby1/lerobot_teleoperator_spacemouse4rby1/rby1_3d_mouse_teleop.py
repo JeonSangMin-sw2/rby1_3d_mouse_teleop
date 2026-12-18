@@ -75,9 +75,10 @@ ARM_STIFFNESS = [150.0, 150.0, 150.0, 150.0, 150.0, 150.0, 150.0]
 ARM_TORQUE_LIMIT = [40.0, 40.0, 40.0, 30.0, 30.0, 30.0, 30.0]
 ARM_DAMPING_RATIO = 1.0
 # Velocity compensation: send a pose ahead by commanded hand velocity × this time (straight line in hand space). 0 disables it.
-# Larger than the robot delay overshoots on stop. 2026-12-16 user: "yes, 0.3". Tuned for simulator K150; re-measure on the real robot (README).
-IMPEDANCE_LINEAR_LEAD_S = 0.3
-IMPEDANCE_ANGULAR_LEAD_S = 0.3
+# Larger than the robot delay overshoots on stop. 0.3 (simulator) made the real robot (K150) run 11 mm ahead and slide 16-23 mm during rotation.
+# 2026-12-18 user: "Fix both" → 0.2 (measured real-robot lag 0.20 s) and 0.1, since joints follow a rotation lead unevenly (arm_0 0%, arm_3/4 75%).
+IMPEDANCE_LINEAR_LEAD_S = 0.2
+IMPEDANCE_ANGULAR_LEAD_S = 0.1
 
 # --- Joint limits and singularities ---
 # Singular stop (always on): never move to a pose where the worst-direction joint speed at full mouse input exceeds this × the URDF limit.
@@ -98,6 +99,9 @@ IMPEDANCE_MAX_JOINT_SPEED_RATIO = 0.15
 # --- IK defaults, mouse ---
 IK_POSTURE_WEIGHT = [1.0] * 7  # per-joint reluctance to move, relative to position error 1000/m and rotation error 100/rad
 DEADZONE = 0.05  # mouse input below this is ignored
+# A reversed input (after the curve) smaller than this is not treated as a reversal: the cap springs back past center on release.
+# Bounces in 461 logs peaked at 0.14 (translation) and 0.08 (rotation); one on the real robot (12/18) made the target jump 17 mm.
+REVERSAL_MIN_INPUT = 0.15
 # Sensitivity curve (always on): larger is slower for small pushes, 0 is linear. 10 gives 23% at half push. A full push stays 1.
 # 2026-12-18 user: "looks fine; keep it always on and remove the flag".
 TRANSLATION_CURVE_TEMPERATURE = 10.0
@@ -1327,10 +1331,19 @@ class Robot:
                 # On reversal, drop input accumulated in the old direction; otherwise the hand keeps going until it is paid back.
                 # Checking every cycle dragged the target toward the actual hand that drifted ahead in impedance (12/17, 777 mm).
                 last = self._last_twist[side]
-                reversed_parts = np.concatenate([last[:3] * (twist[:3] @ last[:3] < 0.0), last[3:] * (twist[3:] @ last[3:] < 0.0)])
+                reversed_parts, kept = np.zeros(6), twist.copy()
+
+                for part in (slice(0, 3), slice(3, 6)):
+                    if twist[part] @ last[part] < 0.0:
+                        # A small flip is a bounce: it neither cancels nor replaces the last direction.
+                        if np.linalg.norm(twist[part]) >= REVERSAL_MIN_INPUT:
+                            reversed_parts[part] = last[part]
+                        else:
+                            kept[part] = last[part]
+
                 target = self.cancel_pending(arm.target, actuals[side], reversed_parts)
                 arm.target = self.integrate_limited(target, actuals[side], twist, dt, *limit)
-                self._last_twist[side] = twist.copy()
+                self._last_twist[side] = kept
             elif not self.impedance and self._pushing[side]:
                 # Position mode drops unreached input on release and stops (12/16 user: "make holding on release the default"). Also matching the joint command had no effect and was reverted.
                 # In impedance dropping it overshot 6 mm by inertia and got pulled back 7 mm, a visible twitch (12/17 user: "turn holding off for impedance").
@@ -1715,7 +1728,8 @@ def check_settings():
     """Reject invalid settings before the robot moves."""
     positive = ("LINEAR_VELOCITY", "ANGULAR_VELOCITY", "TARGET_STEP_LIMIT_M", "TARGET_STEP_LIMIT_RAD",
                 "IK_SINGULAR_MARGIN_RAD", "IMPEDANCE_MAX_JOINT_SPEED_RATIO", "SINGULAR_STOP_SPEED_RATIO")
-    not_negative = ("IMPEDANCE_LINEAR_LEAD_S", "IMPEDANCE_ANGULAR_LEAD_S", "TRANSLATION_CURVE_TEMPERATURE", "ROTATION_CURVE_TEMPERATURE")
+    not_negative = ("IMPEDANCE_LINEAR_LEAD_S", "IMPEDANCE_ANGULAR_LEAD_S", "TRANSLATION_CURVE_TEMPERATURE", "ROTATION_CURVE_TEMPERATURE",
+                    "REVERSAL_MIN_INPUT")
     errors = [f"{name} must be greater than 0" for name in positive if not globals()[name] > 0.0]
     errors += [f"{name} must be 0 or greater" for name in not_negative if not globals()[name] >= 0.0]
 

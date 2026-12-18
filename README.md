@@ -181,6 +181,7 @@ The hand target moves only with mouse input. If the robot lags and the actual ha
 `TARGET_STEP_LIMIT_M`·`TARGET_STEP_LIMIT_RAD` (default 3 cm, 0.35 rad, shared by position and impedance) is how far the target may lead the actual hand in the input direction.
 At full deflection the needed lead is robot lag × max speed (in the simulator about 10 mm for position, about 20 mm for impedance), so raise it together with `LINEAR_VELOCITY`·`ANGULAR_VELOCITY`.
 It is not a per-cycle change; past this limit, input in that direction stops accumulating. Pushing the other way discards what had accumulated in the old direction.
+A reversed input smaller than `REVERSAL_MIN_INPUT` (default 0.15, after the curve) does not count as pushing the other way: the mouse cap springs back past center on release.
 
 On mouse release, position mode discards what it has not yet travelled in the last input direction and stops where it is.
 Impedance mode does not discard it and finishes moving to the target sent by the mouse (about 6–7 mm after release). Discarding it makes the arm coast further on inertia and get pulled back, causing a jerk.
@@ -192,7 +193,8 @@ Impedance mode does not discard it and finishes moving to the target sent by the
 
 Impedance only produces force once command and actual angles diverge, so it follows later than position control. The lag becomes a shortfall when you release the mouse.
 Setting `IMPEDANCE_LINEAR_LEAD_S`·`IMPEDANCE_ANGULAR_LEAD_S` above 0 sends a pose ahead by commanded hand velocity × that time (on a straight line in hand space) to reduce the lag.
-The default is 0.3 s, tuned for the simulator (stiffness 150). There it cut the lag from about 0.45 s to 0.11–0.19 s.
+The defaults are 0.2 s (linear) and 0.1 s (angular), measured on the real robot at stiffness 150 (lag about 0.20 s).
+0.3 s, tuned in the simulator, made the real hand run about 11 mm ahead and get pulled back on stop. During rotation it slid 16–23 mm, because joints follow a rotation lead unevenly.
 The simulator has large joint inertia and damping and differs from the real robot, so **retune as below on the real robot or another robot.**
 
 1. Run with both values set to 0, hold the mouse at full deflection, and read `command-actual` mm on the monitor.
@@ -273,7 +275,7 @@ Things to know:
 - Keep `--robot.use_torso=false` (the default); the teleoperator produces no torso action.
 - LeRobot connects the teleoperator before the robot. The teleoperator therefore starts tracking on the first action, after the robot reached its ready pose.
 - The follower ramps its command minimum time from 5 s down to 0.07 s over the first 5 s, so the arms follow slowly right after start.
-- Values tuned on the standalone teleop at 100 Hz commands (velocity compensation 0.3 s, `IMPEDANCE_MAX_JOINT_SPEED_RATIO`) may need retuning, since the robot now receives commands at the dataset rate.
+- Values tuned on the standalone teleop at 100 Hz commands (velocity compensation, `IMPEDANCE_MAX_JOINT_SPEED_RATIO`) may need retuning, since the robot now receives commands at the dataset rate.
 - `rby1_ft` with `use_ft_sensor=true` refuses to start if the sensor values do not fit a float32 dataset. The simulator has no FT sensor and fails this check.
 - The plugin holds a copy of `examples/rby1_3d_mouse_teleop.py`. After changing the example, check and update the copy:
 
