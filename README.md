@@ -8,6 +8,8 @@ The same teleop is also available as a [LeRobot](#lerobot) teleoperator for reco
 |---|---|
 | `examples/rby1_3d_mouse_teleop.py` | The whole standalone teleop. Settings are at the top of the file |
 | `check_mouse.py` | Checks that the mice are detected and send input (does not use the robot) |
+| `check_ft.py` | Checks that both wrist force/torque sensors report at the robot's 100 Hz rate (read-only, does not move the robot) |
+| `analyze_log.py` | Summarizes run logs for tuning: lag, motion after release, torque headroom, slowdowns (read-only) |
 | `requirements.txt` | Python packages to install for the standalone teleop |
 | `lerobot_teleoperator_spacemouse4rby1/` | LeRobot plugin: teleoperator `spacemouse4rby1` and robot `rby1_ft`. It holds a copy of the standalone file |
 
@@ -130,7 +132,7 @@ python examples/rby1_3d_mouse_teleop.py --address 192.168.30.1:50051 --model a -
 
 | Option | Meaning |
 |---|---|
-| `--address` | Robot address. Defaults to the simulator (`127.0.0.1:50051`) |
+| `--address` | Robot address. Required: simulator `127.0.0.1:50051`, real robot e.g. `192.168.30.1:50051` |
 | `--model` | Robot model `a` or `m`. Required. The simulator is `m`. It is not read back from the robot, so give the right one |
 | `--mode` | `position` joint position (default), `impedance` joint impedance |
 | `--no_gripper` | Do not use the grippers. Add it for the simulator or when there are no grippers. Without it, the grippers move to both ends at startup (homing) |
@@ -165,7 +167,7 @@ Keys act immediately, without Enter.
 |---|---|
 | State, control period | Red unless `running`. A 10 ms period is normal |
 | Velocity comp | Hand motion sent ahead by impedance velocity compensation. 0 when off |
-| Engaged filters | Filters currently changing that arm's motion |
+| Slowed by | Joint speed cap or joint limit slowdown, when one is slowing that arm |
 | Hand position | Command-actual is how far the robot lags the command; target-actual is how far the mouse target is ahead |
 | Command / actual / command-actual | Per-joint angle [deg] |
 | Singularity | Required joint speed: the joint speed needed in the worst direction at full mouse deflection ÷ URDF limit (about 0.26× at the simulator ready pose). Yellow above 80% of the stop boundary, red while stopping or reducing motion. Axis gap is the angle between the two rotation axes that align at the singularity (reference only) |
@@ -173,15 +175,24 @@ Keys act immediately, without Enter.
 
 ## Settings
 
-Change the values at the top of `examples/rby1_3d_mouse_teleop.py`. Each value is documented, and invalid values stop the program before the robot moves.
-Commonly changed: `LINEAR_VELOCITY`·`ANGULAR_VELOCITY` (hand speed), `ARM_STIFFNESS`·`ARM_TORQUE_LIMIT` (impedance gains),
-`READY_POSE_DEG` (ready pose), `COMMAND_MINIMUM_TIME_S` (command minimum time).
+Change the user settings at the top of `examples/rby1_3d_mouse_teleop.py`. Each value is documented, and invalid values stop the program before the robot moves.
+
+| Setting | What it sets |
+|---|---|
+| `READY_POSE_DEG`, `TCP_OFFSET_M`, `MAX_GRIPPER_OPEN` | Ready pose, the point the hand moves about, how far the gripper opens |
+| `LINEAR_VELOCITY`, `ANGULAR_VELOCITY` | Hand speed at full deflection |
+| `ARM_STIFFNESS`, `ARM_TORQUE_LIMIT`, `ARM_DAMPING_RATIO` | Impedance gains |
+| `IMPEDANCE_LINEAR_LEAD_S`, `IMPEDANCE_ANGULAR_LEAD_S` | Impedance velocity compensation (below) |
+| `ELBOW_SIDE` | Which half the elbow stays in |
+
+Tuned values that should not change are constants in the class that uses them (`Robot`, `IkSolver`, `SpaceMouse`), such as the command minimum time
+`Robot.COMMAND_MINIMUM_TIME_S` (0.05 s; 0.1 s reached only 71% of max speed, 0.05 s adds a little wobble after reversing). The run log's settings file records them too.
 
 The hand target moves only with mouse input. If the robot lags and the actual hand drifts sideways, the target does not follow it.
-`TARGET_STEP_LIMIT_M`·`TARGET_STEP_LIMIT_RAD` (default 3 cm, 0.35 rad, shared by position and impedance) is how far the target may lead the actual hand in the input direction.
+`Robot.TARGET_STEP_LIMIT_M`·`TARGET_STEP_LIMIT_RAD` (3 cm, 0.35 rad, shared by position and impedance) is how far the target may lead the actual hand in the input direction.
 At full deflection the needed lead is robot lag × max speed (in the simulator about 10 mm for position, about 20 mm for impedance), so raise it together with `LINEAR_VELOCITY`·`ANGULAR_VELOCITY`.
 It is not a per-cycle change; past this limit, input in that direction stops accumulating. Pushing the other way discards what had accumulated in the old direction.
-A reversed input smaller than `REVERSAL_MIN_INPUT` (default 0.15, after the curve) does not count as pushing the other way: the mouse cap springs back past center on release.
+A reversed input smaller than `Robot.REVERSAL_MIN_INPUT` (0.15, after the curve) does not count as pushing the other way: the mouse cap springs back past center on release.
 
 On mouse release, position mode discards what it has not yet travelled in the last input direction and stops where it is.
 Impedance mode does not discard it and finishes moving to the target sent by the mouse (about 6–7 mm after release). Discarding it makes the arm coast further on inertia and get pulled back, causing a jerk.
@@ -203,36 +214,69 @@ The simulator has large joint inertia and damping and differs from the real robo
 
 ### Singularity stop
 
-Not a filter; always on. Motion does not slow near a singularity; it stops only the motion toward it at the boundary. Input moving away responds immediately.
+Always on. Motion does not slow near a singularity; it stops only the motion toward it at the boundary. Input moving away responds immediately.
 When stopping, it scales each mouse input axis (x, y, z, rx, ry, rz) down to meet the boundary, so it never moves in an uncommanded or opposite direction. Every cycle it recomputes the singular values of the solved pose and reduces that cycle's motion if the boundary is crossed.
-The boundary is `SINGULAR_STOP_SPEED_RATIO` (default 1.0). The arm will not enter a pose where the joint speed needed in the worst direction at full mouse deflection
+The boundary is `IkSolver.SINGULAR_STOP_SPEED_RATIO` (1.0). The arm will not enter a pose where the joint speed needed in the worst direction at full mouse deflection
 exceeds this multiple of the URDF limit. Lower stops earlier near a singularity; higher goes further in, but URDF speed clipping can bend the hand path.
 Changing `LINEAR_VELOCITY`·`ANGULAR_VELOCITY` changes where the same boundary stops. The elbow (arm_3) is not narrowed separately and uses the URDF limit.
 
-### Filters
+### Speed limits and sensitivity curve
 
-Turn each on or off in `FILTERS`. **Both are currently on.**
+These always apply; they used to be filter switches.
 
-| No. | Name | Purpose |
-|---|---|---|
-| 1 | `impedance_joint_speed_cap` | Impedance only. When a joint speed exceeds URDF limit × `IMPEDANCE_MAX_JOINT_SPEED_RATIO` (default 0.15), slows the whole hand by the same ratio. Prevents the command running ahead and the arm catching up in a burst. 0.15 is tuned for the simulator; retune from logs on the real robot |
-| 2 | `joint_limit_slowdown` | Slows a joint as it approaches its limit. With it off, the wrist hit its limit at 22°/s in the simulator (2–5°/s with it on) |
+| Name | Purpose |
+|---|---|
+| Joint speed cap | Impedance only. When a joint speed exceeds URDF limit × `IkSolver.IMPEDANCE_MAX_JOINT_SPEED_RATIO` (0.15), slows the whole hand by the same ratio. Prevents the command running ahead and the arm catching up in a burst |
+| Joint limit slowdown | Slows a joint as it approaches its limit. Without it, the wrist hit its limit at 22°/s in the simulator (2–5°/s with it) |
 
-The sensitivity curve is not a filter and always applies. Small pushes move more slowly; full deflection gives max speed unchanged.
-The larger `TRANSLATION_CURVE_TEMPERATURE` (default 10, half push gives 23%) and `ROTATION_CURVE_TEMPERATURE` (default 6), the stronger the curve; 0 gives output proportional to the push.
+The sensitivity curve always applies. Small pushes move more slowly; full deflection gives max speed unchanged.
+The larger `SpaceMouse.TRANSLATION_CURVE_TEMPERATURE` (10, half push gives 23%) and `SpaceMouse.ROTATION_CURVE_TEMPERATURE` (6), the stronger the curve; 0 gives output proportional to the push.
 
 Acceleration limiting, elbow-bend retreat, arm shape adjustment, stop cleanup, per-joint lead limit, and the mouse axis filter were removed. Singularity stop and the joint speed cap took over their roles,
 they never triggered in the simulator, or they did not fit the current structure (acceleration limiting crossed the singularity boundary, and in impedance mode the joints drifted with zero input).
-
-With everything off, joint limits, URDF max joint speed, singularity stop, the target lead limit (`TARGET_STEP_LIMIT_*`), mouse dead zone, and the sensitivity curve still apply.
-
-> [!CAUTION]
-> Use the all-filters-off state only in the simulator. Running against a non-simulator address shows the disabled filters and asks you to type `yes`.
 
 ## Run log
 
 Running with `--log` writes per-cycle input, target·command·actual hand pose, joint angles, and IK state to `examples/logs/teleop_<time>.csv`,
 together with the settings at that time in `examples/logs/teleop_<time>_settings.yaml`. `logs/` is not committed to git.
+It also records what the robot itself reports: its joint reference (`ref_q`) and the measured, feedforward and gravity torques (`torque`, `ff_torque`, `gravity`).
+In position mode `ref_q` is the robot's interpolated reference, so sent → `ref_q` → actual splits the lag. In impedance mode `ref_q` follows the
+measured angle (simulator), so look at `ff_torque` against `ARM_TORQUE_LIMIT` instead. The simulator reports no usable `gravity`.
+
+### Log analysis
+
+```bash
+python analyze_log.py                                   # newest examples/logs/teleop_*.csv
+python analyze_log.py examples/logs/teleop_A.csv examples/logs/teleop_B.csv   # each, then a comparison table
+```
+
+No fixed test moves are needed: pushes and releases are found from the logged mouse input. Per arm it prints:
+
+| Item | Meaning |
+|---|---|
+| Loop | Period p50/p90/p99/max and IK time of both arms |
+| Steady move / rotate | While the input is held still: lag of the actual hand behind the sent pose [s], and the lead actually applied [s]. A lead well above the lag overshoots on stop |
+| Release, hand translation | Per release (push ≥ 0.2 s): how far the hand was ahead of the target, and how far it went past where it finally rested [mm], mean ± SE, also split by the input just before release |
+| Release, rotation | The same for rotation [deg] |
+| Hand slide after rotation-only releases | Hand translation after releasing a pure rotation [mm] |
+| Target jumps beyond input | Target steps larger than the input allows by over 2 mm (reversal cancel) |
+| While pushing | % of cycles slowed by the speed cap or a joint bound, or stopped/shrunk at a singularity |
+| Torque | Max feedforward and measured torque per joint, and % of cycles with feedforward above 90% of `ARM_TORQUE_LIMIT` |
+| Position-mode delay | sent → `ref_q` and `ref_q` → actual per moving joint [ms] (position mode only) |
+
+Mode, stiffness and lead times come from the `_settings.yaml` next to the log; without it the checks that need them are skipped.
+Older logs without some columns skip those items.
+
+## Force/torque sensor check
+
+```bash
+python check_ft.py --address 192.168.30.1:50051 --model a
+```
+
+Connects without powering or moving the robot, samples the robot state at 100 Hz for 10 s (`--seconds`), and prints both wrists' force and torque.
+Push gently on a wrist to see it react. Each arm passes only if its values fit a float32 dataset, change during the run,
+and every sample is no older than one control period (10 ms), so the FT maps 1:1 onto the joint angles of the same robot state.
+It exits with code 1 and the reasons otherwise. The simulator has no FT sensor and fails.
 
 ## LeRobot
 
@@ -245,7 +289,7 @@ pip install -e lerobot_teleoperator_spacemouse4rby1
 
 | Name | What it is |
 |---|---|
-| Teleoperator `spacemouse4rby1` | Same mouse handling, IK and filters as the standalone teleop, run in a 100 Hz background thread. The action is the joint positions of both arms (`right_arm_0.pos` …) and, with `use_gripper`, the grippers (`right_gripper_0.pos`, 1 open / 0 closed). Pair it with `Rby1` in `action_mode="joint"` |
+| Teleoperator `spacemouse4rby1` | Same mouse handling, IK and speed limits as the standalone teleop, run in a 100 Hz background thread. The action is the joint positions of both arms (`right_arm_0.pos` …) and, with `use_gripper`, the grippers (`right_gripper_0.pos`, 1 open / 0 closed). Pair it with `Rby1` in `action_mode="joint"` |
 | Robot `rby1_ft` | `lerobot_robot_rby1.Rby1` plus `use_ft_sensor`, which adds `<side>_ft.force_x…torque_z` to the observation |
 
 The dataset records what the follower robot reports: actual joint positions always, and grippers (`use_gripper`), cameras (`cameras`)
@@ -275,7 +319,7 @@ Things to know:
 - Keep `--robot.use_torso=false` (the default); the teleoperator produces no torso action.
 - LeRobot connects the teleoperator before the robot. The teleoperator therefore starts tracking on the first action, after the robot reached its ready pose.
 - The follower ramps its command minimum time from 5 s down to 0.07 s over the first 5 s, so the arms follow slowly right after start.
-- Values tuned on the standalone teleop at 100 Hz commands (velocity compensation, `IMPEDANCE_MAX_JOINT_SPEED_RATIO`) may need retuning, since the robot now receives commands at the dataset rate.
+- Values tuned on the standalone teleop at 100 Hz commands (velocity compensation, `IkSolver.IMPEDANCE_MAX_JOINT_SPEED_RATIO`) may need retuning, since the robot now receives commands at the dataset rate.
 - `rby1_ft` with `use_ft_sensor=true` refuses to start if the sensor values do not fit a float32 dataset. The simulator has no FT sensor and fails this check.
 - The plugin holds a copy of `examples/rby1_3d_mouse_teleop.py`. After changing the example, check and update the copy:
 

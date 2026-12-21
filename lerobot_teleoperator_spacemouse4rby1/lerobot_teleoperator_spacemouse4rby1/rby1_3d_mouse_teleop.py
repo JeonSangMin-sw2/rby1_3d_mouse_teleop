@@ -31,44 +31,20 @@ from rby1_sdk import upc
 from scipy.optimize import lsq_linear
 from scipy.spatial.transform import Rotation
 
-# User settings: everything from here to ROTATION_CURVE_TEMPERATURE.
-
-# Filter switches. All were turned off to check them one at a time (2026-12-16 user decision).
-# Removed (2026-12-18 user: "remove as recommended"): acceleration limit, elbow retract, posture adjustment, stop settling, per-joint lead limit.
-# In the simulator retract and settling never engaged; the acceleration limit overshot the singular boundary 1.38x and drifted 32° at zero input in impedance.
-# Removed the mouse axis filter (ignore axes under 30% of the largest) (2026-12-18 user: "remove"): it was off and never missed.
-# The sensitivity curve is no longer a filter and always applies (2026-12-18 user: "keep it always on and remove the flag").
-# Always active regardless of filters: joint limits, URDF max joint speed, singular stop, target lead limit (TARGET_STEP_LIMIT_*), deadzone, curve.
-FILTERS = {
-    # 2026-12-17 user: "apply it to impedance only".
-    "impedance_joint_speed_cap": True,  # 1. If a joint exceeds URDF limit × IMPEDANCE_MAX_JOINT_SPEED_RATIO, slow the whole hand uniformly
-    # 2026-12-18 user: "no problem in use and it prevents inertia errors, so keep it on".
-    "joint_limit_slowdown": True,  # 2. Slow a joint as it approaches its limit
-}
+# User settings: everything from here to ELBOW_SIDE. Tuned values that should not change live in the classes that use them.
 
 # --- Robot ---
-ROBOT_ADDRESS = "127.0.0.1:50051"  # address used without --address (simulator)
-UNLIMITED_MODE = False  # enable the control manager in unlimited mode (joint ranges are not checked)
 READY_POSE_DEG = {  # default A/M ready pose from the rby1-sdk examples
     "torso": [0.0, 45.0, -90.0, 45.0, 0.0, 0.0],
     "right_arm": [0.0, -5.0, 0.0, -120.0, 0.0, 70.0, 0.0],
     "left_arm": [0.0, 5.0, 0.0, -120.0, 0.0, 70.0, 0.0],
 }
-READY_MINIMUM_TIME_S = 5.0
 TCP_OFFSET_M = [0.0, 0.0, -0.11]  # point the hand moves and rotates about, in the gripper body (ee) frame [m]
 MAX_GRIPPER_OPEN = 1000  # how far the gripper opens, 0-1000
 
-# --- Hand speed and commands ---
+# --- Hand speed ---
 LINEAR_VELOCITY = 0.1  # hand speed at full mouse push [m/s]
 ANGULAR_VELOCITY = 0.5  # hand rotation speed at full mouse twist [rad/s]
-# Minimum time for one joint command to reach its target [s]. At 0.1 a full push reached only 71% of max speed (simulator 12/12).
-# 0.05 adds sideways wobble after reversing (free_z 12→22 mm/s). If motion stutters or shakes, go back to 0.1.
-COMMAND_MINIMUM_TIME_S = 0.05
-# How far the target may lead the actual hand along the input direction. Beyond it, input in that direction stops accumulating.
-# 2026-12-17 user: "call it target_step_limit", "reduce to 3 cm", "merge" (position and impedance share it). It bounds target-actual distance, not per-cycle change.
-# Lead needed at full push ≈ delay × max speed (position ~10 mm, impedance ~20 mm). 1 cm cut position full-push speed by 6% (simulator).
-TARGET_STEP_LIMIT_M = 0.03
-TARGET_STEP_LIMIT_RAD = 0.35
 
 # --- Impedance gains (--mode impedance) ---
 ARM_STIFFNESS = [150.0, 150.0, 150.0, 150.0, 150.0, 150.0, 150.0]
@@ -80,53 +56,16 @@ ARM_DAMPING_RATIO = 1.0
 IMPEDANCE_LINEAR_LEAD_S = 0.2
 IMPEDANCE_ANGULAR_LEAD_S = 0.1
 
-# --- Joint limits and singularities ---
-# Singular stop (always on): never move to a pose where the worst-direction joint speed at full mouse input exceeds this × the URDF limit.
-# 1 means going only as far as the input can be followed within URDF speeds. 2026-12-17 user: boundary 1.0, "singular_stop always exists".
-SINGULAR_STOP_SPEED_RATIO = 1.0
-IK_SINGULAR_MARGIN_RAD = 0.52  # ready pose check: warn if the angle between axes that align at a singularity is below this (~30°)
-ARM_2_INWARD_LIMIT_RAD = 1.571  # how far upper-arm rotation (arm_2) may turn toward the body. Right arm upper, left arm lower (negated)
+# --- Elbow ---
 # Half the elbow stays in around the shoulder→wrist axis: "down" lower half, "up" upper half (boundary horizontal), None off. The hand target wins.
 # 2026-12-16 user: "keep the elbow from rising too high, rotate only above or only below", "ELBOW_SIDE first".
 ELBOW_SIDE = "down"
 
-# --- Filter values (used only by enabled filters) ---
-# impedance_joint_speed_cap: impedance max joint speed as a fraction of URDF max speed. 0.15 gives arm_0-3 27°/s, arm_4/5 54°/s, arm_6 18°/s.
-# Simulator (joint damping 50) full pull: command-actual hand gap 108 → 20 mm (0.3 had no effect, 12/17). Retune from real-robot logs.
-# 2026-12-18 user: renamed from JOINT_SPEED_CAP_FRACTION ("change both").
-IMPEDANCE_MAX_JOINT_SPEED_RATIO = 0.15
-
-# --- IK defaults, mouse ---
-IK_POSTURE_WEIGHT = [1.0] * 7  # per-joint reluctance to move, relative to position error 1000/m and rotation error 100/rad
-DEADZONE = 0.05  # mouse input below this is ignored
-# A reversed input (after the curve) smaller than this is not treated as a reversal: the cap springs back past center on release.
-# Bounces in 461 logs peaked at 0.14 (translation) and 0.08 (rotation); one on the real robot (12/18) made the target jump 17 mm.
-REVERSAL_MIN_INPUT = 0.15
-# Sensitivity curve (always on): larger is slower for small pushes, 0 is linear. 10 gives 23% at half push. A full push stays 1.
-# 2026-12-18 user: "looks fine; keep it always on and remove the flag".
-TRANSLATION_CURVE_TEMPERATURE = 10.0
-ROTATION_CURVE_TEMPERATURE = 6.0
-
-# Fixed values (rarely changed)
+# Fixed values shared by the classes and the LeRobot plugin
 SIDES = ("right", "left")
-SIDE_NAMES = {"right": "right arm", "left": "left arm"}
-EE_LINKS = {"right": "ee_right", "left": "ee_left"}
-SWIVEL_LINKS = ("arm_1", "arm_3", "arm_5")  # points that define the elbow swivel angle: shoulder, elbow, wrist link origins
-TWIST_KEYS = ("x", "y", "z", "rx", "ry", "rz")
-SUPPORTED_MODELS = ("a", "m")
-SIMULATOR_ADDRESSES = ("127.0.0.1:50051", "localhost:50051")
-LOG_DIR = Path(__file__).resolve().parent / "logs"
-FILTER_NAMES = {
-    "impedance_joint_speed_cap": "impedance joint speed cap",
-    "joint_limit_slowdown": "joint limit slowdown",
-}
-
 CONTROL_PERIOD_S = 0.01  # 100 Hz control loop
-MONITOR_HZ = 20.0
 MAX_DT_S = 0.05  # if a cycle runs late, the target moves by at most this much time
-STREAM_HOLD_TIME_S = 30.0
-INPUT_TIMEOUT_S = 0.1  # mouse axis input older than this counts as zero
-COMBO_WINDOW_S = 0.4  # pressing both buttons within this time toggles the gripper
+LOG_DIR = Path(__file__).resolve().parent / "logs"
 
 
 class SpaceMouse:
@@ -148,6 +87,13 @@ class SpaceMouse:
         ((1.0, 0.0), "right (+X)"),
         ((-1.0, 0.0), "left (-X)"),
     )
+    DEADZONE = 0.05  # mouse input below this is ignored
+    INPUT_TIMEOUT_S = 0.1  # mouse axis input older than this counts as zero
+    COMBO_WINDOW_S = 0.4  # pressing both buttons within this time toggles the gripper
+    # Sensitivity curve (always on): larger is slower for small pushes, 0 is linear. 10 gives 23% at half push. A full push stays 1.
+    # 2026-12-18 user: "looks fine; keep it always on and remove the flag". 2026-12-21 user: fixed here as part of the mouse.
+    TRANSLATION_CURVE_TEMPERATURE = 10.0
+    ROTATION_CURVE_TEMPERATURE = 6.0
 
     def __init__(self, say=print):
         self.say = say
@@ -155,7 +101,7 @@ class SpaceMouse:
         self._devices = {}
         self._paths = {}  # arm -> device path
         self._device_to_base = {}  # arm -> rotation from device vectors to base vectors
-        self._buttons = {side: ButtonTracker(COMBO_WINDOW_S) for side in SIDES}
+        self._buttons = {side: self.ButtonTracker(self.COMBO_WINDOW_S) for side in SIDES}
         self.locks = {side: self.LOCKS[0] for side in SIDES}
         self.gripper_closed = {side: False for side in SIDES}
         # For the run log: last raw 6-axis values and whether they were fresh
@@ -212,7 +158,7 @@ class SpaceMouse:
     def calibrate(self):
         """Following terminal prompts, assign mice to the right/left arm and map the pushed direction to robot forward (+X)."""
         for side in SIDES:
-            name = SIDE_NAMES[side]
+            name = f"{side} arm"
             remaining = [path for path in self._devices if path not in self._paths.values()]
 
             while True:
@@ -295,7 +241,7 @@ class SpaceMouse:
         for side in SIDES:
             state = self.read_latest(self._devices[self._paths[side]])
             now = time.perf_counter()
-            fresh = now - state["t"] <= INPUT_TIMEOUT_S
+            fresh = now - state["t"] <= self.INPUT_TIMEOUT_S
             self.raw_axes[side] = np.array([state[axis] for axis in self.AXES])
             self.raw_fresh[side] = fresh
             axes = self.raw_axes[side] if fresh else np.zeros(6)
@@ -307,12 +253,12 @@ class SpaceMouse:
         return twists
 
     def _handle_button(self, side, event):
-        if event == ButtonTracker.COMBO:
+        if event == self.ButtonTracker.COMBO:
             self.gripper_closed[side] = not self.gripper_closed[side]
-            self.say(f"{SIDE_NAMES[side]} gripper {'close' if self.gripper_closed[side] else 'open'}")
-        elif event == ButtonTracker.LEFT:
+            self.say(f"{side} arm gripper {'close' if self.gripper_closed[side] else 'open'}")
+        elif event == self.ButtonTracker.LEFT:
             self.locks[side] = self.LOCKS[(self.LOCKS.index(self.locks[side]) + 1) % len(self.LOCKS)]
-            self.say(f"{SIDE_NAMES[side]} lock: {self.LOCK_NAMES[self.locks[side]]}")
+            self.say(f"{side} arm lock: {self.LOCK_NAMES[self.locks[side]]}")
 
     @staticmethod
     def apply_lock(axes, lock):
@@ -330,10 +276,10 @@ class SpaceMouse:
         """Apply the deadzone and sensitivity curve to the 6 mouse axes and convert to base-frame input."""
         axes = np.clip(np.asarray(axes, dtype=float), -1.0, 1.0)
         # Stretch the range outside the deadzone back to 0..1.
-        axes = np.sign(axes) * np.maximum(np.abs(axes) - DEADZONE, 0.0) / (1.0 - DEADZONE)
+        axes = np.sign(axes) * np.maximum(np.abs(axes) - cls.DEADZONE, 0.0) / (1.0 - cls.DEADZONE)
         parts = []
 
-        for vector, temperature in ((axes[:3], TRANSLATION_CURVE_TEMPERATURE), (axes[3:], ROTATION_CURVE_TEMPERATURE)):
+        for vector, temperature in ((axes[:3], cls.TRANSLATION_CURVE_TEMPERATURE), (axes[3:], cls.ROTATION_CURVE_TEMPERATURE)):
             vector = vector / max(1.0, np.linalg.norm(vector))  # keep diagonal input at magnitude <= 1
             parts.append(device_to_base @ cls.curve(vector, temperature))
 
@@ -350,70 +296,83 @@ class SpaceMouse:
         return vector * (np.expm1(np.log1p(temperature) * length) / temperature / length)
 
 
-class ButtonTracker:
-    """Both buttons pressed within window_s is COMBO; otherwise a single press.
+    class ButtonTracker:
+        """Both buttons pressed within window_s is COMBO; otherwise a single press.
 
-    A single press is confirmed on release, or after being held for window_s (so it arrives that much later).
-    After an event, no new input is accepted until all buttons are released.
-    """
+        A single press is confirmed on release, or after being held for window_s (so it arrives that much later).
+        After an event, no new input is accepted until all buttons are released.
+        """
 
-    LEFT, RIGHT, COMBO = "left", "right", "combo"
+        LEFT, RIGHT, COMBO = "left", "right", "combo"
 
-    def __init__(self, window_s):
-        self.window_s = window_s
-        self._previous = (False, False)
-        self._pending = None  # (index of the button pressed first, press time)
-        self._wait_release = False
+        def __init__(self, window_s):
+            self.window_s = window_s
+            self._previous = (False, False)
+            self._pending = None  # (index of the button pressed first, press time)
+            self._wait_release = False
 
-    def update(self, buttons, now):
-        pressed = (bool(buttons[0]), bool(buttons[1]))
-        rising = [i for i in (0, 1) if pressed[i] and not self._previous[i]]
-        self._previous = pressed
-        events = []
+        def update(self, buttons, now):
+            pressed = (bool(buttons[0]), bool(buttons[1]))
+            rising = [i for i in (0, 1) if pressed[i] and not self._previous[i]]
+            self._previous = pressed
+            events = []
 
-        if self._wait_release:
-            self._wait_release = any(pressed)
-            return events
+            if self._wait_release:
+                self._wait_release = any(pressed)
+                return events
 
-        if self._pending is None:
-            if len(rising) == 2:
+            if self._pending is None:
+                if len(rising) == 2:
+                    events.append(self.COMBO)
+                    self._wait_release = True
+                elif rising:
+                    self._pending = (rising[0], now)
+
+                return events
+
+            button, pressed_at = self._pending
+
+            if 1 - button in rising and now - pressed_at <= self.window_s:
                 events.append(self.COMBO)
+                self._pending = None
                 self._wait_release = True
-            elif rising:
-                self._pending = (rising[0], now)
+            elif not pressed[button] or now - pressed_at > self.window_s:
+                events.append(self.LEFT if button == 0 else self.RIGHT)
+                self._pending = None
+                self._wait_release = any(pressed)
 
             return events
 
-        button, pressed_at = self._pending
 
-        if 1 - button in rising and now - pressed_at <= self.window_s:
-            events.append(self.COMBO)
-            self._pending = None
-            self._wait_release = True
-        elif not pressed[button] or now - pressed_at > self.window_s:
-            events.append(self.LEFT if button == 0 else self.RIGHT)
-            self._pending = None
-            self._wait_release = any(pressed)
-
-        return events
-
-
-class ArmIk:
-    """Solves one arm's hand target into a joint command, one cycle at a time.
+class IkSolver:
+    """Solves one arm's hand target into a joint command, one cycle at a time, and holds that arm's kinematics.
 
     The problem is weighted least squares with per-joint bounds (same as rby1-sdk rb::OptimalControl), solved with scipy lsq_linear (BVLS).
-    It continues from the last sent joint command, not the measured angles. Filters are switched with FILTERS.
+    It continues from the last sent joint command, not the measured angles.
     """
 
     # Same weights as the rby1 ROS2 driver: position [1/m], rotation [1/rad]
     POSITION_WEIGHT = 1000.0
     ROTATION_WEIGHT = 100.0
+    POSTURE_WEIGHT = [1.0] * 7  # per-joint reluctance to move, relative to position error 1000/m and rotation error 100/rad
     MIN_STEP_WIDTH = 1e-9  # lsq_linear requires lower < upper
+    SWIVEL_LINKS = ("arm_1", "arm_3", "arm_5")  # points that define the elbow swivel angle: shoulder, elbow, wrist link origins
+    # Singular stop: never move to a pose where the worst-direction joint speed at full mouse input exceeds this × the URDF limit.
+    # 1 means going only as far as the input can be followed within URDF speeds. 2026-12-17 user: boundary 1.0, "singular_stop always exists".
+    SINGULAR_STOP_SPEED_RATIO = 1.0
+    # Impedance joint speed cap: if a joint exceeds URDF max speed × this, slow the whole hand uniformly. 0.15 gives arm_0-3 27°/s, arm_4/5 54°/s, arm_6 18°/s.
+    # Simulator (joint damping 50) full pull: command-actual hand gap 108 → 20 mm (0.3 had no effect, 12/17). 2026-12-17 user: "apply it to impedance only".
+    IMPEDANCE_MAX_JOINT_SPEED_RATIO = 0.15
+    # The speed cap and joint limit slowdown were filter switches; 2026-12-21 user: always on ("all as recommended").
+    # Removed (2026-12-18 user): acceleration limit, elbow retract, posture adjustment, stop settling, per-joint lead limit, mouse axis filter.
+    # In the simulator retract and settling never engaged; the acceleration limit overshot the singular boundary 1.38x and drifted 32° at zero input.
+    LIMITER_NAMES = ("joint speed cap", "joint limit slowdown")
     # Singularities: (axis a, trigger joint, axis b). The trigger joint angle aligns axes a and b (shoulder arm_1, elbow arm_3, wrist arm_5).
     SINGULAR_PAIRS = ((0, 1, 2), (2, 3, 4), (4, 5, 6))
     CAUSES = tuple(f"arm_{joint} limit" for joint in range(7))
 
-    # joint_limit_slowdown: approach speed <= this × remaining angle [1/s] (100°/s at 20°, 50°/s at 10°)
+    # Joint limit slowdown: approach speed <= this × remaining angle [1/s] (100°/s at 20°, 50°/s at 10°).
+    # 2026-12-18 user: "no problem in use and it prevents inertia errors, so keep it on".
     GOVERNOR_RATE = 5.0
     # Singular stop: weight of the singular-value rows (far above the hand rows so they win) and max re-solves with those rows.
     # The old singular damping only applied to solutions heading into the singularity; the decision flipped each cycle and jumped ±120°/s (11/19 log).
@@ -439,10 +398,18 @@ class ArmIk:
     # Velocity compensation: filter commanded hand velocity with this time constant. Leading by joint velocity bent the hand path by up to 75 mm on reversal (12/16).
     LEAD_FILTER_S = 0.05
 
-    def __init__(self, side, kinematics, limits, velocity_limit, impedance, say=print):
+    def __init__(self, side, dynamics, model, limits, velocity_limit, impedance, say=print):
         self.side = side
-        self.name = SIDE_NAMES[side]
-        self.kinematics = kinematics
+        self.name = f"{side} arm"
+        self._dynamics = dynamics
+        self.arm_idx = getattr(model, f"{side}_arm_idx")
+        # Link indices: 0 base, 1 ee, then the 3 SWIVEL_LINKS. The probe state checks a candidate pose without touching the main one.
+        links = ["base", f"ee_{side}", *(f"link_{side}_{link}" for link in self.SWIVEL_LINKS)]
+        self._state = dynamics.make_state(links, model.robot_joint_names)
+        self._probe = dynamics.make_state(links, model.robot_joint_names)
+        self._q = None
+        self._tcp = np.eye(4)
+        self._tcp[:3, 3] = TCP_OFFSET_M
         self.lower, self.upper = limits
         self.velocity_limit = velocity_limit
         self.impedance = impedance
@@ -463,21 +430,23 @@ class ArmIk:
         self.lead = np.zeros(6)  # hand motion sent ahead by velocity compensation [position m; rotation vector rad]
         self.sent = self.command  # joint angles sent to the robot; equals command when velocity compensation is off
 
-    def step(self, dt):
-        """Solve one IK cycle covering dt [s] and update command. kinematics must hold both arms' current joint commands."""
+    def step(self, measured_q, dt):
+        """Solve one IK cycle covering dt [s] from the joint command, with the rest of the body at measured_q (full robot joints)."""
         # Use the time that actually passed. A fixed 10 ms on a 22 ms loop (NVIDIA PC, 12/18) made velocity compensation 2.1× too large.
         dt = dt if dt > 0.0 else CONTROL_PERIOD_S
         q, lower, upper = self.command, self.lower, self.upper
+        commanded = np.array(measured_q, dtype=float)
+        commanded[self.arm_idx] = q
+        self.set_q(commanded)
         scale = np.array([LINEAR_VELOCITY] * 3 + [ANGULAR_VELOCITY] * 3) * dt
-        current = self.kinematics.tcp(self.side)
+        current = self.tcp()
         self.command_pose = current
-        jacobian = self.kinematics.jacobian(self.side)
+        jacobian = self.jacobian()
         angles = self.axis_pair_angles(jacobian[3:])
         error = self.pose_error(self.target, current, scale[0], scale[3])
 
         # Approach speed toward joint limits enters the IK as per-joint bounds, so the other joints keep following the input.
         step_lower, step_upper, lower_cause, upper_cause = self.approach_bounds(q, lower, upper, dt)
-        sigma_min = np.linalg.svd(jacobian, compute_uv=False)[-1]
         started = time.perf_counter()
         box = self.step_box(q, lower, upper, self.velocity_limit * dt, (step_lower, step_upper))
         solved = self.solve(jacobian, error, box, None)
@@ -485,10 +454,10 @@ class ArmIk:
         solved, singular_ratio, singular_stop, singular_shrink = self._stop_at_singularity(jacobian, error, box, solved)
         solve_ms = 1000.0 * (time.perf_counter() - started)
 
-        soft_max_step = IMPEDANCE_MAX_JOINT_SPEED_RATIO * self.velocity_limit * dt
+        soft_max_step = self.IMPEDANCE_MAX_JOINT_SPEED_RATIO * self.velocity_limit * dt
         speed_ratio = float(np.max(np.abs(solved) / soft_max_step))
         # Scale the whole solution; clipping one joint twists the hand direction. Position mode tracks well, so it is not capped (12/17).
-        capped = FILTERS["impedance_joint_speed_cap"] and self.impedance and speed_ratio > 1.0
+        capped = self.impedance and speed_ratio > 1.0
         step = solved / speed_ratio if capped else solved
         # Never leave the joint limits (if already outside, only don't go further).
         command = np.clip(q + step, np.minimum(lower, q), np.maximum(upper, q))
@@ -499,7 +468,6 @@ class ArmIk:
         at_lower = np.isclose(solved, step_lower, atol=1e-9) & ~at_upper
         self.trace = {
             "solved": solved / dt,
-            "sigma_min": sigma_min,
             "pair_angles": angles,
             "singular_ratio": singular_ratio,
             "singular_stop": singular_stop,
@@ -521,7 +489,7 @@ class ArmIk:
         if ELBOW_SIDE is None:
             return solved, None, 0
 
-        points, point_jacobians = self.kinematics.arm_points(self.side)
+        points, point_jacobians = self.arm_points()
         angle = self.swivel_angle(*points)
         axis, out = points[2] - points[0], points[1] - points[0]
 
@@ -541,7 +509,7 @@ class ArmIk:
             limit = self.ELBOW_RETURN_SPEED * dt
             change = float(np.clip(change, -limit, limit))
 
-        held, dropped = self.solve_prioritized(jacobian, error, box, scale, (row, change))
+        held, dropped = self.solve_prioritized(jacobian, error, box, scale, (row, change), solved)
         return (solved, angle, 2) if dropped else (held, angle, 1)
 
     def _stop_at_singularity(self, jacobian, error, box, solved):
@@ -557,7 +525,7 @@ class ArmIk:
         if active and not self._stopped:
             self._stopped = True
             self.say(f"{self.name}: stopping in that direction at a singularity. Other directions still move.")
-        elif ratio < self.STOP_RELEASE_SCALE * SINGULAR_STOP_SPEED_RATIO:
+        elif ratio < self.STOP_RELEASE_SCALE * self.SINGULAR_STOP_SPEED_RATIO:
             self._stopped = False
 
         return solved, ratio, active, shrink
@@ -572,7 +540,7 @@ class ArmIk:
            Trusting the gradient alone crept inward due to curvature, up to 2.2× the boundary (12/17 log).
         """
         values, gradients = self._singular
-        allowed = np.minimum(1.0 / SINGULAR_STOP_SPEED_RATIO - values, 0.0) - gradients @ offset
+        allowed = np.minimum(1.0 / self.SINGULAR_STOP_SPEED_RATIO - values, 0.0) - gradients @ offset
         active = []
         # Least-squares conditions leave ~1e-9 residual; a 1e-12 tolerance flagged every cycle and fell through to joint conditions.
         violated = lambda x: [i for i in range(len(values)) if gradients[i] @ x < allowed[i] - self.STOP_GRADIENT_TOLERANCE]
@@ -580,7 +548,7 @@ class ArmIk:
         if violated(solved):
             # Without bounds the IK solution is a linear map (hand error -> joint step), so each axis's effect on singular values is known upfront.
             weights = np.array([self.POSITION_WEIGHT] * 3 + [self.ROTATION_WEIGHT] * 3) ** 2
-            posture = np.diag(np.asarray(IK_POSTURE_WEIGHT, dtype=float) ** 2)
+            posture = np.diag(np.asarray(self.POSTURE_WEIGHT, dtype=float) ** 2)
             mapping = np.linalg.solve(jacobian.T @ (weights[:, None] * jacobian) + posture, jacobian.T * weights)
 
             for _ in range(self.STOP_ITERATIONS):
@@ -598,11 +566,11 @@ class ArmIk:
 
         start = self._start_q + offset
         # Already inside the boundary: only don't get worse. Multiplying a margin every cycle compounded 1% per cycle to 2.6× (offline 12/17).
-        limit = max(SINGULAR_STOP_SPEED_RATIO * (1.0 + self.STOP_CHECK_TOLERANCE), 1.0 / values[-1])
+        limit = max(self.SINGULAR_STOP_SPEED_RATIO * (1.0 + self.STOP_CHECK_TOLERANCE), 1.0 / values[-1])
 
         for shrink in self.STOP_SHRINK_STEPS:
             moved = start + shrink * solved
-            if 1.0 / self.singular_values(self.kinematics.jacobian_at(self.side, moved), gradients=False)[0][-1] <= limit:
+            if 1.0 / self.singular_values(self.jacobian_at(moved), gradients=False)[0][-1] <= limit:
                 return shrink * solved, len(active), shrink
 
         return np.zeros_like(solved), len(active), 0.0
@@ -630,18 +598,15 @@ class ArmIk:
 
         Column k's angular rows are axis z_k, linear rows z_k × (TCP - axis point). For j <= k, z_j rotates all of column k; for j > k it only moves the TCP.
         """
-        linear, angular = jacobian[:3], jacobian[3:]
+        linear, angular = jacobian[:3].T, jacobian[3:].T
         count = jacobian.shape[1]
+        # All pairs at once; a 7×7 loop of np.cross took about half of each IK cycle (profile 12/21).
+        axis_linear = np.cross(angular[:, None, :], linear[None, :, :])  # [j, k] = z_j × linear_k
+        axis_angular = np.cross(angular[:, None, :], angular[None, :, :])
+        upper = np.triu(np.ones((count, count), dtype=bool))[:, :, None]  # j <= k
         result = np.zeros((count, 6, count))
-
-        for j in range(count):
-            for k in range(count):
-                if j <= k:
-                    result[j, :3, k] = np.cross(angular[:, j], linear[:, k])
-                    result[j, 3:, k] = np.cross(angular[:, j], angular[:, k])
-                else:
-                    result[j, :3, k] = np.cross(angular[:, k], linear[:, j])
-
+        result[:, :3, :] = np.where(upper, axis_linear, axis_linear.transpose(1, 0, 2)).transpose(0, 2, 1)
+        result[:, 3:, :] = np.where(upper, axis_angular, 0.0).transpose(0, 2, 1)
         return result
 
     def _update_lead(self, jacobian, step, dt):
@@ -667,14 +632,10 @@ class ArmIk:
         ahead = self._hold_singular(jacobian, self.lead, box, step, ahead)[0]
         self.sent = self.command + ahead
 
-    def engaged_filters(self):
-        """Names of filters that changed the command this cycle (for the monitor)."""
-        trace = self.trace
-        checks = {
-            "impedance_joint_speed_cap": FILTERS["impedance_joint_speed_cap"] and self.impedance and trace["speed_ratio"] > 1.0,
-            "joint_limit_slowdown": len(trace["bounds"]) > 0,
-        }
-        return {name for name, engaged in checks.items() if engaged}
+    def engaged_limiters(self):
+        """LIMITER_NAMES entries that slowed the command this cycle (for the monitor)."""
+        engaged = (self.impedance and self.trace["speed_ratio"] > 1.0, len(self.trace["bounds"]) > 0)
+        return {name for name, on in zip(self.LIMITER_NAMES, engaged) if on}
 
     def _report_slowdown(self, reached, wanted, step, step_lower, step_upper, lower_cause, upper_cause):
         """When hardly any progress is made along the input, announce once which joint limit is the cause."""
@@ -702,14 +663,9 @@ class ArmIk:
         Slowing the whole solution trapped the arm in front of a limit (11/19 log, 1 mm/s backward), hence per joint.
         """
         rate = cls.GOVERNOR_RATE * dt
-        step_lower, step_upper = np.full(len(q), -np.inf), np.full(len(q), np.inf)
-        lower_cause, upper_cause = np.arange(len(q)), np.arange(len(q))
-
-        if FILTERS["joint_limit_slowdown"]:
-            step_lower = -rate * np.maximum(q - lower, 0.0)
-            step_upper = rate * np.maximum(upper - q, 0.0)
-
-        return step_lower, step_upper, lower_cause, upper_cause
+        step_lower = -rate * np.maximum(q - lower, 0.0)
+        step_upper = rate * np.maximum(upper - q, 0.0)
+        return step_lower, step_upper, np.arange(len(q)), np.arange(len(q))
 
     @classmethod
     def step_box(cls, q, lower, upper, max_step, step_bounds):
@@ -727,7 +683,7 @@ class ArmIk:
         Each (row, value) in stops enforces row · step = value ahead of the hand (singular stop).
         """
         weights = np.array([cls.POSITION_WEIGHT] * 3 + [cls.ROTATION_WEIGHT] * 3)
-        matrix = np.vstack([weights[:, None] * jacobian, np.diag(np.asarray(IK_POSTURE_WEIGHT, dtype=float))])
+        matrix = np.vstack([weights[:, None] * jacobian, np.diag(np.asarray(cls.POSTURE_WEIGHT, dtype=float))])
         vector = np.concatenate([weights * error, np.zeros(jacobian.shape[1])])
 
         if swivel is not None:
@@ -742,16 +698,11 @@ class ArmIk:
         return lsq_linear(matrix, vector, bounds=box, method="bvls").x
 
     @classmethod
-    def solve_prioritized(cls, jacobian, error, box, scale, swivel):
-        """IK where the hand target comes first. Returns (joint step, whether the swivel term was dropped).
+    def solve_prioritized(cls, jacobian, error, box, scale, swivel, task):
+        """IK where the hand target comes first. task is the solution without the swivel term. Returns (joint step, whether the swivel term was dropped).
 
         If the swivel term changes hand motion by more than PRIORITY_TOLERANCE, cut it to what is reachable and re-solve; drop it if still over.
         """
-        task = cls.solve(jacobian, error, box, None)
-
-        if swivel is None:
-            return task, False
-
         row, change = swivel
 
         for limited in (False, True):
@@ -834,66 +785,54 @@ class ArmIk:
 
         return np.array(columns)
 
+    # Kinematics of this arm: TCP pose, Jacobians and elbow points at the configuration given to set_q (full robot joints).
+    def set_q(self, q, state=None):
+        state = self._state if state is None else state
+        state.set_q(q)
+        self._dynamics.compute_forward_kinematics(state)
 
-class Kinematics:
-    """TCP poses and Jacobians of both arms for one joint configuration. Call set_q() first."""
+        if state is self._state:
+            self._q = np.array(q, dtype=float)
 
-    def __init__(self, dynamics, model):
-        self._dynamics = dynamics
-        self.arm_idx = {"right": model.right_arm_idx, "left": model.left_arm_idx}
-        # Link indices: 0 base, 1/2 ee (right, left), then 3 SWIVEL_LINKS per arm
-        self.state = dynamics.make_state(
-            ["base", *EE_LINKS.values(), *(f"link_{side}_{link}" for side in SIDES for link in SWIVEL_LINKS)],
-            model.robot_joint_names,
-        )
-        self._tcp = np.eye(4)
-        self._tcp[:3, 3] = TCP_OFFSET_M
+    def tcp_at(self, q):
+        """Base-frame TCP pose 4x4 at q (full robot joints). Leaves the solver configured at q."""
+        self.set_q(q)
+        return self.tcp()
 
-    def set_q(self, q):
-        self.state.set_q(q)
-        self._dynamics.compute_forward_kinematics(self.state)
+    def _pose(self, index, state=None):
+        return np.array(self._dynamics.compute_transformation(self._state if state is None else state, 0, index))
 
-    def _pose(self, index):
-        return np.array(self._dynamics.compute_transformation(self.state, 0, index))
+    def _body_jacobian(self, index, state=None):
+        return np.asarray(self._dynamics.compute_body_jacobian(self._state if state is None else state, 0, index))[:, self.arm_idx]
 
-    def _body_jacobian(self, side, index):
-        return np.asarray(self._dynamics.compute_body_jacobian(self.state, 0, index))[:, self.arm_idx[side]]
-
-    def tcp(self, side):
+    def tcp(self):
         """Base-frame TCP pose 4x4."""
-        return self._pose(SIDES.index(side) + 1) @ self._tcp
+        return self._pose(1) @ self._tcp
 
-    def jacobian(self, side):
+    def jacobian(self, state=None):
         """TCP Jacobian 6×7 ([linear; angular], base orientation), converted from the SDK body Jacobian ([ee angular; ee origin linear])."""
-        index = SIDES.index(side) + 1
-        rotation = self._pose(index)[:3, :3]
-        body = self._body_jacobian(side, index)
+        rotation = self._pose(1, state)[:3, :3]
+        body = self._body_jacobian(1, state)
         angular = rotation @ body[:3]
         # TCP velocity = ee origin velocity + angular velocity × (ee origin -> TCP)
         linear = rotation @ body[3:] + np.cross(angular.T, rotation @ np.asarray(TCP_OFFSET_M, dtype=float)).T
         return np.vstack([linear, angular])
 
-    def jacobian_at(self, side, arm_q):
-        """TCP Jacobian with only that arm's joints set to arm_q; the original configuration is restored afterwards."""
-        original = np.array(self.state.get_q(), dtype=float)
-        q = original.copy()
-        q[self.arm_idx[side]] = arm_q
-        self.set_q(q)
+    def jacobian_at(self, arm_q):
+        """TCP Jacobian with this arm's joints at arm_q and the rest as given to set_q, computed on the probe state."""
+        q = self._q.copy()
+        q[self.arm_idx] = arm_q
+        self.set_q(q, self._probe)
+        return self.jacobian(self._probe)
 
-        try:
-            return self.jacobian(side)
-        finally:
-            self.set_q(original)
-
-    def arm_points(self, side):
+    def arm_points(self):
         """Shoulder, elbow and wrist positions (base frame) and each point's 3×7 position Jacobian."""
-        first = 1 + len(SIDES) + SIDES.index(side) * len(SWIVEL_LINKS)
         points, jacobians = [], []
 
-        for index in range(first, first + len(SWIVEL_LINKS)):
+        for index in range(2, 2 + len(self.SWIVEL_LINKS)):
             pose = self._pose(index)
             points.append(pose[:3, 3])
-            jacobians.append(pose[:3, :3] @ self._body_jacobian(side, index)[3:])
+            jacobians.append(pose[:3, :3] @ self._body_jacobian(index)[3:])
 
         return points, jacobians
 
@@ -934,7 +873,7 @@ class Gripper:
 
         for side, dev_id in self.IDS.items():
             if not self._bus.ping(dev_id):
-                raise RuntimeError(f"The {SIDE_NAMES[side]} gripper (Dynamixel ID {dev_id}) does not respond.")
+                raise RuntimeError(f"The {side} arm gripper (Dynamixel ID {dev_id}) does not respond.")
 
         self._bus.group_sync_write_torque_enable([(i, 1) for i in self._ids])
         self._home()
@@ -1019,16 +958,27 @@ class Gripper:
                 self._bus = None
 
 
-class RobotStopped(RuntimeError):
-    """The robot ended control by itself (e.g. joint state fault). reinitialize() can restart it."""
-
-
 class Robot:
     """RB-Y1 connection, ready pose and teleop commands. Each step() accumulates input into the hand target, solves IK and streams joint commands."""
 
+    READY_MINIMUM_TIME_S = 5.0
+    STREAM_HOLD_TIME_S = 30.0
+    # Minimum time for one joint command to reach its target [s]. At 0.1 a full push reached only 71% of max speed (simulator 12/12).
+    # 0.05 adds sideways wobble after reversing (free_z 12→22 mm/s). Must exceed CONTROL_PERIOD_S.
+    COMMAND_MINIMUM_TIME_S = 0.05
+    # How far the target may lead the actual hand along the input direction. Beyond it, input in that direction stops accumulating.
+    # 2026-12-17 user: "call it target_step_limit", "reduce to 3 cm", "merge" (position and impedance share it). It bounds target-actual distance, not per-cycle change.
+    # Lead needed at full push ≈ delay × max speed (position ~10 mm, impedance ~20 mm). 1 cm cut position full-push speed by 6% (simulator).
+    TARGET_STEP_LIMIT_M = 0.03
+    TARGET_STEP_LIMIT_RAD = 0.35
+    # A reversed input (after the curve) smaller than this is not treated as a reversal: the cap springs back past center on release.
+    # Bounces in 461 logs peaked at 0.14 (translation) and 0.08 (rotation); one on the real robot (12/18) made the target jump 17 mm.
+    REVERSAL_MIN_INPUT = 0.15
+    ARM_2_INWARD_LIMIT_RAD = 1.571  # how far upper-arm rotation (arm_2) may turn toward the body. Right arm upper, left arm lower (negated)
     COLLISION_QUERY_COUNT = 5
     READY_NEAR_LINK_M = 0.01  # ready pose check: warn if links are closer than this
     READY_NEAR_LIMIT_RAD = np.radians(5.0)  # ready pose check: warn if closer than this to a limit
+    READY_MIN_AXIS_ANGLE_RAD = 0.52  # ready pose check: warn if the angle between axes that align at a singularity is below this (~30°)
     # Ready pose check: near a singularity if the smallest Jacobian singular value is below this (0.027 at elbow -29°, 0.172 at the default ready pose)
     READY_MIN_SIGMA = 0.05
 
@@ -1043,10 +993,9 @@ class Robot:
         self._stream = None
         self._gripper = None
         self._gripper_closed = None
-        self._actual = None  # Kinematics of the measured joint configuration
-        self._command = None  # Kinematics of the commanded joint configuration
-        self.arms = None  # arm -> ArmIk
+        self.arms = None  # arm -> IkSolver
         self.q = None
+        self._state = None  # last robot state, for the run log
         self.last_cycle = None  # for the monitor and run log: values sent and read this cycle
 
     def connect(self):
@@ -1059,7 +1008,8 @@ class Robot:
         self._setup_model()
         self._check_ready_pose()
         self.say("No collision checking: arms may hit each other or the torso.")
-        self._power_on(UNLIMITED_MODE)
+        # Normal mode checks joint ranges; i (reinitialize) switches to unlimited when a joint stopped outside them.
+        self._power_on(unlimited=False)
 
         if self.use_gripper:
             self.say("Gripper homing (the fingers move end to end)")
@@ -1077,21 +1027,22 @@ class Robot:
             # The elbow (arm_3) keeps its URDF limits: the singular stop halts at -25..-29° before the old -10° upper limit (simulator 12/17).
             # 2026-12-17 user: "remove the elbow limit". It was narrowed to -10° because at -1° the straight arm got stuck and couldn't back out.
             {
-                "right_arm_2": (None, ARM_2_INWARD_LIMIT_RAD),
-                "left_arm_2": (-ARM_2_INWARD_LIMIT_RAD, None),
+                "right_arm_2": (None, self.ARM_2_INWARD_LIMIT_RAD),
+                "left_arm_2": (-self.ARM_2_INWARD_LIMIT_RAD, None),
             },
         )
         dynamics = type(self._robot.get_dynamics())(rby.dynamics.load_robot_from_urdf_data(urdf, "base"))
         self._dynamics = dynamics
-        self._actual = Kinematics(dynamics, self._model)
-        self._command = Kinematics(dynamics, self._model)
-        state = self._actual.state
-        self._lower = np.asarray(dynamics.get_limit_q_lower(state))
-        self._upper = np.asarray(dynamics.get_limit_q_upper(state))
-        velocity = np.asarray(dynamics.get_limit_qdot_upper(state))
+        # Whole-body state for joint limits and the ready pose collision check; each IkSolver keeps its own arm's kinematics.
+        links = ["base", *(f"ee_{side}" for side in SIDES), *(f"link_{side}_{link}" for side in SIDES for link in IkSolver.SWIVEL_LINKS)]
+        self._body = dynamics.make_state(links, self._model.robot_joint_names)
+        self._lower = np.asarray(dynamics.get_limit_q_lower(self._body))
+        self._upper = np.asarray(dynamics.get_limit_q_upper(self._body))
+        velocity = np.asarray(dynamics.get_limit_qdot_upper(self._body))
+        self._arm_idx = {side: getattr(self._model, f"{side}_arm_idx") for side in SIDES}
         self.arms = {
-            side: ArmIk(side, self._command, (self._lower[idx], self._upper[idx]), velocity[idx], self.impedance, self.say)
-            for side, idx in self._actual.arm_idx.items()
+            side: IkSolver(side, dynamics, self._model, (self._lower[idx], self._upper[idx]), velocity[idx], self.impedance, self.say)
+            for side, idx in self._arm_idx.items()
         }
 
     @staticmethod
@@ -1123,11 +1074,12 @@ class Robot:
         q[self._model.torso_idx] = np.deg2rad(READY_POSE_DEG["torso"])
 
         for side in SIDES:
-            q[self._actual.arm_idx[side]] = np.deg2rad(READY_POSE_DEG[f"{side}_arm"])
+            q[self._arm_idx[side]] = np.deg2rad(READY_POSE_DEG[f"{side}_arm"])
 
-        self._actual.set_q(q)
+        self._body.set_q(q)
+        self._dynamics.compute_forward_kinematics(self._body)
         joints = [(f"torso_{n}", j) for n, j in enumerate(self._model.torso_idx)]
-        joints += [(f"{SIDE_NAMES[side]} arm_{n}", j) for side in SIDES for n, j in enumerate(self._actual.arm_idx[side])]
+        joints += [(f"{side} arm arm_{n}", j) for side in SIDES for n, j in enumerate(self._arm_idx[side])]
         invalid, risky = [], []
 
         for name, j in joints:
@@ -1139,18 +1091,19 @@ class Robot:
             elif margin < self.READY_NEAR_LIMIT_RAD and not name.startswith("torso"):
                 risky.append(f"{name} {np.degrees(q[j]):.0f}° is {np.degrees(margin):.0f}° from its limit")
 
-        for side in SIDES:
-            jacobian = self._actual.jacobian(side)
+        for side, arm in self.arms.items():
+            arm.set_q(q)
+            jacobian = arm.jacobian()
             sigma_min = np.linalg.svd(jacobian, compute_uv=False)[-1]
 
-            for (a, _, b), angle in zip(ArmIk.SINGULAR_PAIRS, ArmIk.axis_pair_angles(jacobian[3:])):
-                if angle < IK_SINGULAR_MARGIN_RAD:
-                    risky.append(f"{SIDE_NAMES[side]} axes {a}-{b} are {np.degrees(angle):.0f}° apart, near a singularity")
+            for (a, _, b), angle in zip(IkSolver.SINGULAR_PAIRS, IkSolver.axis_pair_angles(jacobian[3:])):
+                if angle < self.READY_MIN_AXIS_ANGLE_RAD:
+                    risky.append(f"{side} arm axes {a}-{b} are {np.degrees(angle):.0f}° apart, near a singularity")
 
             if sigma_min < self.READY_MIN_SIGMA:
-                risky.append(f"{SIDE_NAMES[side]} smallest Jacobian singular value {sigma_min:.3f}, near a singularity")
+                risky.append(f"{side} arm smallest Jacobian singular value {sigma_min:.3f}, near a singularity")
 
-        for pair in self._dynamics.detect_collisions_or_nearest_links(self._actual.state, self.COLLISION_QUERY_COUNT):
+        for pair in self._dynamics.detect_collisions_or_nearest_links(self._body, self.COLLISION_QUERY_COUNT):
             if pair.distance <= 0.0:
                 invalid.append(f"{pair.link1} and {pair.link2} overlap")
             elif pair.distance < self.READY_NEAR_LINK_M:
@@ -1185,7 +1138,7 @@ class Robot:
         changed = False
 
         for side in SIDES:
-            name = SIDE_NAMES[side]
+            name = f"{side} arm"
             voltage = self._tool_flange_voltage(side)
 
             if voltage == 12:
@@ -1237,11 +1190,10 @@ class Robot:
         self._read_state()
 
         for side, arm in self.arms.items():
-            arm.start(self.q[self._actual.arm_idx[side]], self._actual.tcp(side))
+            arm.start(self.q[self._arm_idx[side]], arm.tcp_at(self.q))
 
         self._pushing = {side: False for side in SIDES}
         self._last_twist = {side: np.zeros(6) for side in SIDES}
-        self._set_command_state()
 
     def _move_to_ready(self):
         """Joint-position move to the ready pose, waiting until done. Ctrl+C cancels the move."""
@@ -1249,7 +1201,7 @@ class Robot:
             return (
                 rby.JointPositionCommandBuilder()
                 .set_position(np.deg2rad(READY_POSE_DEG[name]))
-                .set_minimum_time(READY_MINIMUM_TIME_S)
+                .set_minimum_time(self.READY_MINIMUM_TIME_S)
             )
 
         handler = self._robot.send_command(rby.RobotCommandBuilder().set_command(
@@ -1284,43 +1236,38 @@ class Robot:
         self.return_to_ready()
 
     def _read_state(self):
-        self.q = np.asarray(self._robot.get_state().position, dtype=float)
-        self._actual.set_q(self.q)
-
-    def _set_command_state(self):
-        """Set the command-side Kinematics to the current joint commands (torso etc. at measured angles)."""
-        q = self.q.copy()
-
-        for side, arm in self.arms.items():
-            q[self._actual.arm_idx[side]] = arm.command
-
-        self._command.set_q(q)
+        self._state = self._robot.get_state()
+        self.q = np.asarray(self._state.position, dtype=float)
 
     def step(self, twists, gripper_closed, dt):
-        """Move the hand targets by twists (arm -> base-frame input -1..1) over dt [s] and send one joint command."""
+        """Move the hand targets by twists (arm -> base-frame input -1..1) over dt [s] and send one joint command.
+
+        Returns None, or the reason when the robot ended control by itself (e.g. joint state fault; reinitialize() can restart it).
+        """
         actuals = self.update_targets(twists, dt)
 
         if self._stream.is_done():
-            raise RobotStopped(self._stop_reason())
+            return self._stop_reason()
 
         self.solve(dt)
 
         try:
             self._stream.send_command(self._build_command())
-        except RuntimeError as exc:
-            raise RobotStopped(self._stop_reason()) from exc
+        except RuntimeError:
+            return self._stop_reason()
 
         if self._gripper is not None and gripper_closed != self._gripper_closed:
             self._gripper.set_closed(gripper_closed)
 
         self._gripper_closed = dict(gripper_closed)
         self.record_cycle(twists, actuals)
+        return None
 
     def update_targets(self, twists, dt):
         """Read the robot state and move the hand targets by input. Returns the measured TCP poses (arm -> 4x4)."""
         self._read_state()
-        actuals = {side: self._actual.tcp(side) for side in SIDES}
-        limit = (TARGET_STEP_LIMIT_M, TARGET_STEP_LIMIT_RAD)
+        actuals = {side: arm.tcp_at(self.q) for side, arm in self.arms.items()}
+        limit = (self.TARGET_STEP_LIMIT_M, self.TARGET_STEP_LIMIT_RAD)
 
         # The target moves by input only. Pulling it toward the actual hand accumulated sideways drift during impedance rotation (up to 9 cm, 12/17).
         for side, arm in self.arms.items():
@@ -1336,7 +1283,7 @@ class Robot:
                 for part in (slice(0, 3), slice(3, 6)):
                     if twist[part] @ last[part] < 0.0:
                         # A small flip is a bounce: it neither cancels nor replaces the last direction.
-                        if np.linalg.norm(twist[part]) >= REVERSAL_MIN_INPUT:
+                        if np.linalg.norm(twist[part]) >= self.REVERSAL_MIN_INPUT:
                             reversed_parts[part] = last[part]
                         else:
                             kept[part] = last[part]
@@ -1355,27 +1302,32 @@ class Robot:
 
     def solve(self, dt):
         """Solve one IK cycle covering dt [s] for both arms from the current joint commands."""
-        self._set_command_state()
-
-        for side, arm in self.arms.items():
-            arm.step(dt)
+        for arm in self.arms.values():
+            arm.step(self.q, dt)
 
     def record_cycle(self, twists, actuals):
         """Keep this cycle's values for the monitor and run log."""
+        state = self._state
         self.last_cycle = {
             side: {
                 "input": twists[side],
                 "target": arm.target,
                 "command": arm.command_pose,
                 "actual": actuals[side],
-                "q": self.q[self._actual.arm_idx[side]],
+                "q": self.q[idx],
                 "q_command": arm.command,
                 "q_sent": arm.sent,
                 "lead": arm.lead,
                 "ik": arm.trace,
-                "engaged": arm.engaged_filters(),
+                "engaged": arm.engaged_limiters(),
+                # Position mode: q_reference is the robot's interpolated reference (splits the lag). Impedance: it follows q (simulator 12/21); see torques.
+                "q_reference": np.asarray(state.target_position, dtype=float)[idx],
+                "torque": np.asarray(state.torque, dtype=float)[idx],
+                "torque_feedforward": np.asarray(state.target_feedforward_torque, dtype=float)[idx],
+                "torque_gravity": np.asarray(state.gravity, dtype=float)[idx],
             }
             for side, arm in self.arms.items()
+            for idx in [self._arm_idx[side]]
         }
 
     @staticmethod
@@ -1434,8 +1386,8 @@ class Robot:
 
         for side, arm in self.arms.items():
             builder = rby.JointImpedanceControlCommandBuilder() if self.impedance else rby.JointPositionCommandBuilder()
-            builder.set_command_header(rby.CommandHeaderBuilder().set_control_hold_time(STREAM_HOLD_TIME_S))
-            builder.set_minimum_time(COMMAND_MINIMUM_TIME_S)
+            builder.set_command_header(rby.CommandHeaderBuilder().set_control_hold_time(self.STREAM_HOLD_TIME_S))
+            builder.set_minimum_time(self.COMMAND_MINIMUM_TIME_S)
             builder.set_position(arm.sent)
 
             if self.impedance:
@@ -1481,94 +1433,20 @@ class Robot:
                 self._robot = None
 
 
-class RunLog:
-    """Writes one row per control cycle to logs/teleop_<time>.csv. Positions base frame [m], orientations rotation vectors [rad], joints [deg].
+class Monitor:
+    """Draws state to the terminal at DRAW_HZ, collects key presses, and optionally writes the run log.
 
-    command is the commanded pose at the start of that cycle's IK (the last sent command). ik_bounds lists joints at a bound as "joint+/-cause"
-    (cause 0-6 joint limit, 7 impedance lead). ik_singular_ratio is the needed joint speed ratio, ik_singular_stop the number of singular stop
-    conditions, ik_singular_shrink the motion fraction kept after the actual singular value check (1 = not shrunk).
-    The settings used go to the _settings.yaml of the same name.
-    sent_q is the joint angles actually sent; lead is the hand motion sent ahead by velocity compensation (off: sent_q = cmd_q, lead = 0).
+    Without a terminal it only prints log lines. With log_dir, every update() also writes one CSV row (see _write_row).
     """
 
-    FLUSH_EVERY = 100
-
-    def __init__(self, directory, settings):
-        directory.mkdir(parents=True, exist_ok=True)
-        self.path = directory / f"teleop_{time.strftime('%Y%m%d_%H%M%S')}.csv"
-        # JSON is also valid YAML.
-        self.path.with_name(f"{self.path.stem}_settings.yaml").write_text(
-            json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        self._file = open(self.path, "w", newline="", encoding="utf-8")
-        self._writer = csv.writer(self._file)
-        header = ["time_s"]
-
-        for side in SIDES:
-            header += [f"{side}_raw_{key}" for key in SpaceMouse.AXES] + [f"{side}_raw_fresh"]
-            header += [f"{side}_{name}_{key}" for name in ("input", "target", "command", "actual") for key in TWIST_KEYS]
-            header += [f"{side}_q{index}_deg" for index in range(7)] + [f"{side}_lock", f"{side}_gripper_closed"]
-
-        for side in SIDES:
-            header += [f"{side}_cmd_q{index}_deg" for index in range(7)] + [f"{side}_ik_step{index}_dps" for index in range(7)]
-            header += [f"{side}_ik_{key}" for key in (
-                "sigma_min", "singular_ratio", "singular_stop", "singular_shrink", "speed_ratio", "solve_ms", "bounds",
-            )]
-            header += [f"{side}_sent_q{index}_deg" for index in range(7)] + [f"{side}_lead_{key}" for key in TWIST_KEYS]
-            header += [f"{side}_elbow_swivel_deg", f"{side}_elbow_side"]
-
-        self._writer.writerow(header + ["events"])
-        self._start = time.perf_counter()
-        self._rows = 0
-        self._texts = []
-
-    def add_text(self, text):
-        """Message to attach to the events column of the next row."""
-        self._texts.append(text)
-
-    @staticmethod
-    def _pose_values(pose):
-        return [*pose[:3, 3], *Rotation.from_matrix(pose[:3, :3]).as_rotvec()]
-
-    def write(self, mouse, cycle):
-        texts, self._texts = self._texts, []
-        row = [f"{time.perf_counter() - self._start:.4f}"]
-
-        for side in SIDES:
-            arm = cycle[side]
-            row += [f"{v:.4f}" for v in mouse.raw_axes[side]] + [int(mouse.raw_fresh[side])]
-            row += [f"{v:.4f}" for v in arm["input"]]
-            row += [f"{v:.5f}" for name in ("target", "command", "actual") for v in self._pose_values(arm[name])]
-            row += [f"{v:.2f}" for v in np.rad2deg(arm["q"])] + [mouse.locks[side], int(mouse.gripper_closed[side])]
-
-        for side in SIDES:
-            ik = cycle[side]["ik"]
-            row += [f"{v:.3f}" for v in np.rad2deg(cycle[side]["q_command"])] + [f"{v:.2f}" for v in np.rad2deg(ik["solved"])]
-            row += [f"{ik['sigma_min']:.5f}", f"{ik['singular_ratio']:.3f}", ik["singular_stop"], f"{ik['singular_shrink']:.2f}", f"{ik['speed_ratio']:.3f}",
-                    f"{ik['solve_ms']:.3f}",
-                    " ".join(f"{j}{sign}{cause}" for j, sign, cause in ik["bounds"])]
-            row += [f"{v:.3f}" for v in np.rad2deg(cycle[side]["q_sent"])] + [f"{v:.5f}" for v in cycle[side]["lead"]]
-            swivel = ik["elbow_swivel"]
-            row += ["" if swivel is None else f"{np.degrees(swivel):.1f}", ik["elbow_side"]]
-
-        self._writer.writerow(row + [" | ".join(repr(text) for text in texts)])
-        self._rows += 1
-
-        if self._rows % self.FLUSH_EVERY == 0:
-            self._file.flush()
-
-    def close(self):
-        self._file.close()
-
-
-class Monitor:
-    """Draws state to the terminal at MONITOR_HZ and collects key presses. Without a terminal it only prints log lines."""
-
+    DRAW_HZ = 20.0
     LOG_LINES = 8
-    ENGAGED_HOLD_S = 0.5  # keep an engaged filter visible this long (so one engaged cycle still shows)
+    TWIST_KEYS = ("x", "y", "z", "rx", "ry", "rz")
+    ENGAGED_HOLD_S = 0.5  # keep an engaged limiter visible this long (so one engaged cycle still shows)
+    FLUSH_EVERY = 100  # run log rows between flushes
     RED, YELLOW, GREEN, DIM, BOLD, RESET = "\033[1;31m", "\033[33m", "\033[32m", "\033[2m", "\033[1m", "\033[0m"
 
-    def __init__(self, title):
+    def __init__(self, title, log_dir=None, settings=None):
         self.title = title
         self.stage = "starting"
         self._texts = deque(maxlen=200)
@@ -1580,11 +1458,19 @@ class Monitor:
         self._running = False
         self._threads = []
         self._terminal = None  # terminal settings to restore
+        self.log_path = None
+        self._log_file = None
+
+        if log_dir is not None:
+            self._open_log(log_dir, settings)
 
     def say(self, text):
-        """One log line: into the log area while drawing, printed directly otherwise."""
+        """One log line: into the log area while drawing, printed directly otherwise, and into the run log's events column."""
         line = f"{time.strftime('%H:%M:%S')} {text}"
         self._texts.append(line)
+
+        if self._log_file is not None:
+            self._log_events.append(text)
 
         if not self._running:
             print(line, flush=True)
@@ -1597,6 +1483,9 @@ class Monitor:
         for side in SIDES:
             for name in cycle[side]["engaged"]:
                 self._engaged_at[side][name] = now
+
+        if self._log_file is not None:
+            self._write_row(mouse, cycle)
 
     def pop_key(self):
         return self._keys.popleft() if self._keys else None
@@ -1620,7 +1509,7 @@ class Monitor:
             thread.start()
 
     def stop(self):
-        """Restore the terminal and print the collected log to the normal screen."""
+        """Restore the terminal, print the collected log to the normal screen, and close the run log."""
         was_running, self._running = self._running, False
 
         if was_running:
@@ -1634,6 +1523,89 @@ class Monitor:
             termios.tcsetattr(sys.stdin, termios.TCSADRAIN, self._terminal)
             self._terminal = None
 
+        if self._log_file is not None:
+            self._log_file.close()
+            self._log_file = None
+            print(f"Run log: {self.log_path}", flush=True)
+
+    def _open_log(self, directory, settings):
+        """Run log: logs/teleop_<time>.csv, one row per control cycle, and the settings used in the _settings.yaml of the same name.
+
+        Positions base frame [m], orientations rotation vectors [rad], joints [deg], torques [Nm].
+        command is the commanded pose at the start of that cycle's IK (the last sent command). ik_bounds lists joints at a bound as "joint+/-cause"
+        (cause 0-6 joint limit). ik_singular_ratio is the needed joint speed ratio, ik_singular_stop the number of singular stop
+        conditions, ik_singular_shrink the motion fraction kept after the actual singular value check (1 = not shrunk).
+        sent_q is the joint angles actually sent; lead is the hand motion sent ahead by velocity compensation (off: sent_q = cmd_q, lead = 0).
+        ref_q is the robot's joint reference (position mode: after its interpolation); torque, ff_torque and gravity are the measured, feedforward and gravity torques.
+        """
+        directory.mkdir(parents=True, exist_ok=True)
+        self.log_path = directory / f"teleop_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+        # JSON is also valid YAML.
+        self.log_path.with_name(f"{self.log_path.stem}_settings.yaml").write_text(
+            json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        self._log_file = open(self.log_path, "w", newline="", encoding="utf-8")
+        self._log_writer = csv.writer(self._log_file)
+        header = ["time_s"]
+
+        for side in SIDES:
+            header += [f"{side}_raw_{key}" for key in SpaceMouse.AXES] + [f"{side}_raw_fresh"]
+            header += [f"{side}_{name}_{key}" for name in ("input", "target", "command", "actual") for key in self.TWIST_KEYS]
+            header += [f"{side}_q{index}_deg" for index in range(7)] + [f"{side}_lock", f"{side}_gripper_closed"]
+
+        for side in SIDES:
+            header += [f"{side}_cmd_q{index}_deg" for index in range(7)] + [f"{side}_ik_step{index}_dps" for index in range(7)]
+            header += [f"{side}_ik_{key}" for key in (
+                "singular_ratio", "singular_stop", "singular_shrink", "speed_ratio", "solve_ms", "bounds",
+            )]
+            header += [f"{side}_sent_q{index}_deg" for index in range(7)] + [f"{side}_lead_{key}" for key in self.TWIST_KEYS]
+            header += [f"{side}_elbow_swivel_deg", f"{side}_elbow_side"]
+
+        for side in SIDES:
+            header += [f"{side}_ref_q{index}_deg" for index in range(7)]
+            header += [f"{side}_{name}{index}_nm" for name in ("torque", "ff_torque", "gravity") for index in range(7)]
+
+        self._log_writer.writerow(header + ["events"])
+        self._log_start = time.perf_counter()
+        self._log_rows = 0
+        self._log_events = []
+
+    @staticmethod
+    def _pose_values(pose):
+        return [*pose[:3, 3], *Rotation.from_matrix(pose[:3, :3]).as_rotvec()]
+
+    def _write_row(self, mouse, cycle):
+        events, self._log_events = self._log_events, []
+        row = [f"{time.perf_counter() - self._log_start:.4f}"]
+
+        for side in SIDES:
+            arm = cycle[side]
+            row += [f"{v:.4f}" for v in mouse.raw_axes[side]] + [int(mouse.raw_fresh[side])]
+            row += [f"{v:.4f}" for v in arm["input"]]
+            row += [f"{v:.5f}" for name in ("target", "command", "actual") for v in self._pose_values(arm[name])]
+            row += [f"{v:.2f}" for v in np.rad2deg(arm["q"])] + [mouse.locks[side], int(mouse.gripper_closed[side])]
+
+        for side in SIDES:
+            ik = cycle[side]["ik"]
+            row += [f"{v:.3f}" for v in np.rad2deg(cycle[side]["q_command"])] + [f"{v:.2f}" for v in np.rad2deg(ik["solved"])]
+            row += [f"{ik['singular_ratio']:.3f}", ik["singular_stop"], f"{ik['singular_shrink']:.2f}", f"{ik['speed_ratio']:.3f}",
+                    f"{ik['solve_ms']:.3f}",
+                    " ".join(f"{j}{sign}{cause}" for j, sign, cause in ik["bounds"])]
+            row += [f"{v:.3f}" for v in np.rad2deg(cycle[side]["q_sent"])] + [f"{v:.5f}" for v in cycle[side]["lead"]]
+            swivel = ik["elbow_swivel"]
+            row += ["" if swivel is None else f"{np.degrees(swivel):.1f}", ik["elbow_side"]]
+
+        for side in SIDES:
+            arm = cycle[side]
+            row += [f"{v:.3f}" for v in np.rad2deg(arm["q_reference"])]
+            row += [f"{v:.2f}" for name in ("torque", "torque_feedforward", "torque_gravity") for v in arm[name]]
+
+        self._log_writer.writerow(row + [" | ".join(repr(text) for text in events)])
+        self._log_rows += 1
+
+        if self._log_rows % self.FLUSH_EVERY == 0:
+            self._log_file.flush()
+
     def _read_keys(self):
         while self._terminal is not None:
             if select.select([sys.stdin], [], [], 0.1)[0]:
@@ -1644,7 +1616,7 @@ class Monitor:
             rows = shutil.get_terminal_size().lines
             sys.stdout.write("\033[H" + "".join(f"{line}\033[K\n" for line in self.lines()[:rows - 1]) + "\033[J")
             sys.stdout.flush()
-            time.sleep(1.0 / MONITOR_HZ)
+            time.sleep(1.0 / self.DRAW_HZ)
 
     @staticmethod
     def _label(text, width):
@@ -1664,8 +1636,7 @@ class Monitor:
             for side in SIDES:
                 lines += self._arm_lines(side, self._cycle[side])
 
-        lines += ["", *self._filter_lines(), "",
-                  "Keys: r ready pose  i reinitialize  Ctrl+C quit | Mouse: left button cycles lock, both buttons toggle gripper", "-" * 100]
+        lines += ["", "Keys: r ready pose  i reinitialize  Ctrl+C quit | Mouse: left button cycles lock, both buttons toggle gripper", "-" * 100]
         return lines + list(self._texts)[-self.LOG_LINES:]
 
     def _arm_lines(self, side, arm):
@@ -1674,20 +1645,20 @@ class Monitor:
 
         command, actual = np.degrees(arm["q_command"]), np.degrees(arm["q"])
         pairs = np.degrees(arm["ik"]["pair_angles"])
-        gap = ArmIk.pose_error(arm["command"], arm["actual"], np.inf, np.inf)
-        lead = ArmIk.pose_error(arm["target"], arm["actual"], np.inf, np.inf)
+        gap = IkSolver.pose_error(arm["command"], arm["actual"], np.inf, np.inf)
+        lead = IkSolver.pose_error(arm["target"], arm["actual"], np.inf, np.inf)
         position = 1000 * arm["actual"][:3, 3]
         engaged = [name for name, at in list(self._engaged_at[side].items()) if time.monotonic() - at < self.ENGAGED_HOLD_S]
-        engaged_text = ", ".join(FILTER_NAMES[name] for name in FILTERS if name in engaged) or "none"
+        engaged_text = ", ".join(name for name in IkSolver.LIMITER_NAMES if name in engaged) or "none"
         mouse = self._mouse
         reach = arm["lead"]
         return [
             "",
-            f"{self.BOLD}[{SIDE_NAMES[side]}]{self.RESET} lock: {mouse.LOCK_NAMES[mouse.locks[side]]}"
+            f"{self.BOLD}[{side} arm]{self.RESET} lock: {mouse.LOCK_NAMES[mouse.locks[side]]}"
             f" | gripper: {'closed' if mouse.gripper_closed[side] else 'open'}"
             f" | velocity comp {1000 * np.linalg.norm(reach[:3]):5.1f} mm {np.degrees(np.linalg.norm(reach[3:])):4.1f}°"
-            f" | engaged filters: {self.YELLOW if engaged else ''}{engaged_text}{self.RESET}",
-            "  " + self._label("input (-1..1)", 20) + "".join(f"  {k:>2}{v:+5.2f}" for k, v in zip(TWIST_KEYS, arm["input"])),
+            f" | slowed by: {self.YELLOW if engaged else ''}{engaged_text}{self.RESET}",
+            "  " + self._label("input (-1..1)", 20) + "".join(f"  {k:>2}{v:+5.2f}" for k, v in zip(self.TWIST_KEYS, arm["input"])),
             f"  {self._label('hand position mm', 20)}" + "".join(f"  {k} {v:7.1f}" for k, v in zip("xyz", position))
             + f"   command-actual {1000 * np.linalg.norm(gap[:3]):5.1f} mm {np.degrees(np.linalg.norm(gap[3:])):5.1f}°"
             + f"   target-actual {1000 * np.linalg.norm(lead[:3]):5.1f} mm {np.degrees(np.linalg.norm(lead[3:])):5.1f}°",
@@ -1703,9 +1674,10 @@ class Monitor:
     def _singular_text(self, ik):
         """Needed joint speed ratio: yellow above 80% of the stop boundary, red while stopping."""
         ratio = ik["singular_ratio"]
-        color = self.RED if ik["singular_stop"] or ik["singular_shrink"] < 1.0 else self.YELLOW if ratio > 0.8 * SINGULAR_STOP_SPEED_RATIO else ""
+        boundary = IkSolver.SINGULAR_STOP_SPEED_RATIO
+        color = self.RED if ik["singular_stop"] or ik["singular_shrink"] < 1.0 else self.YELLOW if ratio > 0.8 * boundary else ""
         text = f"{color}needed joint speed {min(ratio, 99.9):4.2f}x{self.RESET}"
-        return text + f" (stop at {SINGULAR_STOP_SPEED_RATIO:.2f}x)"
+        return text + f" (stop at {boundary:.2f}x)"
 
     def _elbow_text(self, ik):
         """Elbow swivel (0° up, ±180° down): yellow while ELBOW_SIDE holds it, red if the hand prevents it."""
@@ -1716,28 +1688,13 @@ class Monitor:
         color = (self.RESET, self.YELLOW, self.RED)[ik["elbow_side"]]
         return f"   {color}elbow swivel {angle}°{self.RESET}"
 
-    def _filter_lines(self):
-        cells = [
-            f"{self.GREEN if on else self.DIM}{number:2d} {self._label(FILTER_NAMES[name], 26)}{'on' if on else 'off'}{self.RESET}"
-            for number, (name, on) in enumerate(FILTERS.items(), start=1)
-        ]
-        return ["Filters: " + "  ".join(cells[:4]), "         " + "  ".join(cells[4:8]), "         " + "  ".join(cells[8:])]
-
 
 def check_settings():
-    """Reject invalid settings before the robot moves."""
-    positive = ("LINEAR_VELOCITY", "ANGULAR_VELOCITY", "TARGET_STEP_LIMIT_M", "TARGET_STEP_LIMIT_RAD",
-                "IK_SINGULAR_MARGIN_RAD", "IMPEDANCE_MAX_JOINT_SPEED_RATIO", "SINGULAR_STOP_SPEED_RATIO")
-    not_negative = ("IMPEDANCE_LINEAR_LEAD_S", "IMPEDANCE_ANGULAR_LEAD_S", "TRANSLATION_CURVE_TEMPERATURE", "ROTATION_CURVE_TEMPERATURE",
-                    "REVERSAL_MIN_INPUT")
+    """Reject invalid user settings before the robot moves."""
+    positive = ("LINEAR_VELOCITY", "ANGULAR_VELOCITY")
+    not_negative = ("IMPEDANCE_LINEAR_LEAD_S", "IMPEDANCE_ANGULAR_LEAD_S")
     errors = [f"{name} must be greater than 0" for name in positive if not globals()[name] > 0.0]
     errors += [f"{name} must be 0 or greater" for name in not_negative if not globals()[name] >= 0.0]
-
-    if set(FILTERS) != set(FILTER_NAMES):
-        errors.append(f"FILTERS names do not match: {sorted(set(FILTERS) ^ set(FILTER_NAMES))}")
-
-    if not COMMAND_MINIMUM_TIME_S > CONTROL_PERIOD_S:
-        errors.append(f"COMMAND_MINIMUM_TIME_S must be greater than the control period ({CONTROL_PERIOD_S} s)")
 
     if ELBOW_SIDE not in (None, "down", "up"):
         errors.append('ELBOW_SIDE must be "down", "up" or None')
@@ -1745,36 +1702,22 @@ def check_settings():
     if not 0 <= MAX_GRIPPER_OPEN <= 1000:
         errors.append("MAX_GRIPPER_OPEN must be 0-1000")
 
-    if len(IK_POSTURE_WEIGHT) != 7 or min(IK_POSTURE_WEIGHT) < 0.0:
-        errors.append("IK_POSTURE_WEIGHT must be 7 values of 0 or greater")
-
     if errors:
         raise ValueError("Invalid settings: " + "; ".join(errors))
 
 
 def settings_snapshot(address, model, mode, use_gripper):
-    """Settings of this run for the run log, with lowercase names."""
-    names = [name for name, value in globals().items() if name.isupper() and isinstance(value, (bool, int, float, str, list, dict, type(None)))]
-    values = {name.lower(): globals()[name] for name in names if name != "FILTER_NAMES"}
+    """Settings of this run for the run log: user settings, then each class's fixed values as class.name, all lowercase."""
+    simple = (bool, int, float, str, list, tuple, dict, type(None))
+    values = {name.lower(): value for name, value in globals().items() if name.isupper() and isinstance(value, simple)}
+
+    for owner in (SpaceMouse, IkSolver, Robot):
+        values.update({f"{owner.__name__}.{name}".lower(): value for name, value in vars(owner).items() if name.isupper() and isinstance(value, simple)})
+
     return {**values, "robot_address": address, "robot_model": model, "impedance_enabled": mode == "impedance", "use_gripper": use_gripper}
 
 
-def confirm_filters_off(address, mode):
-    """At a non-simulator address, list disabled filters and ask for confirmation."""
-    off = [FILTER_NAMES[name] for name, on in FILTERS.items() if not on and (name != "impedance_joint_speed_cap" or mode == "impedance")]
-
-    if address in SIMULATOR_ADDRESSES or not off:
-        return
-
-    print(f"\nWarning: {address} is not a simulator address. The real robot will move.")
-    print(f"Disabled filters: {', '.join(off)}")
-    print("With filters off, joints may suddenly speed up near singularities and joint limits.")
-
-    if input("Type yes to run anyway: ").strip().lower() != "yes":
-        raise SystemExit("Not started.")
-
-
-def control_loop(robot, mouse, monitor, run_log):
+def control_loop(robot, mouse, monitor):
     stopped = False  # the robot ended control by itself; waiting for reinitialize (i)
     last = None  # previous cycle time; None means the target does not move this cycle
     next_time = time.perf_counter()
@@ -1814,20 +1757,15 @@ def control_loop(robot, mouse, monitor, run_log):
         now = time.perf_counter()
         period = 0.0 if last is None else now - last
         last = now
+        stop_reason = robot.step(twists, mouse.gripper_closed, min(period, MAX_DT_S))
 
-        try:
-            robot.step(twists, mouse.gripper_closed, min(period, MAX_DT_S))
-        except RobotStopped as exc:
+        if stop_reason is not None:
             stopped = True
-            monitor.say(f"{exc} Press i to reinitialize.")
+            monitor.say(f"{stop_reason} Press i to reinitialize.")
             monitor.stage = "stopped (press i to reinitialize)"
             continue
 
         monitor.update(robot.last_cycle, mouse, period)
-
-        if run_log is not None:
-            run_log.write(mouse, robot.last_cycle)
-
         next_time += CONTROL_PERIOD_S
         delay = next_time - time.perf_counter()
 
@@ -1839,18 +1777,10 @@ def control_loop(robot, mouse, monitor, run_log):
 
 def main(address, model, mode, use_gripper, log):
     check_settings()
-    confirm_filters_off(address, mode)
-    monitor = Monitor(f"{'impedance' if mode == 'impedance' else 'position'} control | {address}{'' if use_gripper else ' | no gripper'}")
-    run_log = RunLog(LOG_DIR, settings_snapshot(address, model, mode, use_gripper)) if log else None
-
-    def say(text):
-        monitor.say(text)
-
-        if run_log is not None:
-            run_log.add_text(text)
-
-    mouse = SpaceMouse(say)
-    robot = Robot(address, model, mode == "impedance", use_gripper, say)
+    title = f"{'impedance' if mode == 'impedance' else 'position'} control | {address}{'' if use_gripper else ' | no gripper'}"
+    monitor = Monitor(title, LOG_DIR, settings_snapshot(address, model, mode, use_gripper)) if log else Monitor(title)
+    mouse = SpaceMouse(monitor.say)
+    robot = Robot(address, model, mode == "impedance", use_gripper, monitor.say)
 
     def stop(signum, frame):
         raise KeyboardInterrupt
@@ -1866,7 +1796,7 @@ def main(address, model, mode, use_gripper, log):
         print("\n[3/3] Teleop started")
         monitor.stage = "running"
         monitor.start()
-        control_loop(robot, mouse, monitor, run_log)
+        control_loop(robot, mouse, monitor)
     except KeyboardInterrupt:
         print("\nExiting.", flush=True)
     finally:
@@ -1876,15 +1806,11 @@ def main(address, model, mode, use_gripper, log):
             monitor.stop()
             mouse.disconnect()
 
-            if run_log is not None:
-                run_log.close()
-                print(f"Run log: {run_log.path}", flush=True)
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--address", default=ROBOT_ADDRESS, help=f"robot address (default {ROBOT_ADDRESS}, simulator)")
-    parser.add_argument("--model", choices=SUPPORTED_MODELS, required=True, help="robot model (m for the simulator); not read from the robot, so give the right one")
+    parser.add_argument("--address", required=True, help="robot address (simulator 127.0.0.1:50051, real robot e.g. 192.168.30.1:50051)")
+    parser.add_argument("--model", choices=("a", "m"), required=True, help="robot model (m for the simulator); not read from the robot, so give the right one")
     parser.add_argument("--mode", choices=("position", "impedance"), default="position", help="joint position / joint impedance (default position)")
     parser.add_argument("--no_gripper", action="store_true", help="run without the gripper (simulator, robots without a gripper)")
     parser.add_argument("--log", action="store_true", help="write a run log (CSV) to logs/")
