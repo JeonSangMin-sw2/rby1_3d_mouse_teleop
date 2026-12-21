@@ -48,15 +48,15 @@ ANGULAR_VELOCITY = 0.5  # hand rotation speed at full mouse twist [rad/s]
 
 # --- Impedance gains (--mode impedance) ---
 # rby1-lerobot config_rby1.py default (4ccfb03) with arm_0 1075 -> 900. 2026-12-21 user: "lerobot default ... j0 only goes over 1000, so lower it to about 900".
-# The lead times below were measured at the old stiffness 150; retune them from analyze_log (lag vs lead).
 ARM_STIFFNESS = [900.0, 990.0, 580.0, 265.0, 190.0, 205.0, 300.0]
 ARM_TORQUE_LIMIT = [40.0, 40.0, 40.0, 30.0, 30.0, 30.0, 30.0]
 ARM_DAMPING_RATIO = 1.0
 # Velocity compensation: send a pose ahead by commanded hand velocity × this time (straight line in hand space). 0 disables it.
 # Larger than the robot delay overshoots on stop. 0.3 (simulator) made the real robot (K150) run 11 mm ahead and slide 16-23 mm during rotation.
 # 2026-12-18 user: "Fix both" → 0.2 (measured real-robot lag 0.20 s) and 0.1, since joints follow a rotation lead unevenly (arm_0 0%, arm_3/4 75%).
-IMPEDANCE_LINEAR_LEAD_S = 0.2
-IMPEDANCE_ANGULAR_LEAD_S = 0.1
+# With the stiffness above, 0.2 ran 8 mm past the stop (max 19, 12/21 log). 2026-12-21 user: 0.1 / 0.05 "seems fine".
+IMPEDANCE_LINEAR_LEAD_S = 0.1
+IMPEDANCE_ANGULAR_LEAD_S = 0.05
 
 # --- Elbow ---
 # Half the elbow stays in around the shoulder→wrist axis: "down" lower half, "up" upper half (boundary horizontal), None off. The hand target wins.

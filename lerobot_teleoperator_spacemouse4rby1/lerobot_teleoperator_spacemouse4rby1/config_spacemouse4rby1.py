@@ -3,12 +3,13 @@
 from dataclasses import MISSING, dataclass, field, fields
 
 from lerobot.teleoperators.config import TeleoperatorConfig
-from lerobot_robot_rby1.config_rby1 import Rby1Config
+
+from .rby1_ft import Rby1FTConfig
 
 
 def robot_default(name):
-    """Default of an Rby1Config field, so changes to the plugin defaults carry over here."""
-    spec = next(item for item in fields(Rby1Config) if item.name == name)
+    """Default of an Rby1FTConfig field (the rby1_ft follower), so changes to the follower defaults carry over here."""
+    spec = next(item for item in fields(Rby1FTConfig) if item.name == name)
     return spec.default_factory() if spec.default is MISSING else spec.default
 
 
@@ -18,7 +19,8 @@ class SpaceMouse4Rby1Config(TeleoperatorConfig):
     """Two SpaceMice drive both arms through this package's IK; the action is joint positions for Rby1 (action_mode="joint").
 
     The robot connection here is read-only (state for the hand targets). Power, ready pose and commands belong to the follower robot.
-    Fields copied from Rby1Config must match the follower's values; pass the same overrides to both.
+    Fields copied from Rby1FTConfig must match the follower's values; pass the same overrides to both.
+    With --robot.type=rby1 (rby1-lerobot defaults: impedance off, other gains) pass the follower's values here explicitly.
     """
 
     robot_address: str = field(default_factory=lambda: robot_default("address"))

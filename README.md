@@ -204,8 +204,8 @@ Impedance mode does not discard it and finishes moving to the target sent by the
 
 Impedance only produces force once command and actual angles diverge, so it follows later than position control. The lag becomes a shortfall when you release the mouse.
 Setting `IMPEDANCE_LINEAR_LEAD_S`·`IMPEDANCE_ANGULAR_LEAD_S` above 0 sends a pose ahead by commanded hand velocity × that time (on a straight line in hand space) to reduce the lag.
-The defaults are 0.2 s (linear) and 0.1 s (angular), measured on the real robot at stiffness 150 (lag about 0.20 s).
-`ARM_STIFFNESS` is now the rby1-lerobot default with arm_0 lowered to 900, so the lag is likely shorter: retune the lead times as below.
+The defaults are 0.1 s (linear) and 0.05 s (angular), chosen on the real robot with `ARM_STIFFNESS` (the rby1-lerobot default with arm_0 lowered to 900).
+At the earlier stiffness 150 the lag was about 0.20 s and 0.2 / 0.1 s fit; at the current stiffness 0.2 s ran the hand about 8 mm past the stop.
 0.3 s, tuned in the simulator, made the real hand run about 11 mm ahead and get pulled back on stop. During rotation it slid 16–23 mm, because joints follow a rotation lead unevenly.
 The simulator has large joint inertia and damping and differs from the real robot, so **retune as below on the real robot or another robot.**
 
@@ -292,7 +292,7 @@ pip install -e lerobot_teleoperator_spacemouse4rby1
 | Name | What it is |
 |---|---|
 | Teleoperator `spacemouse4rby1` | Same mouse handling, IK and speed limits as the standalone teleop, run in a 100 Hz background thread. The action is the joint positions of both arms (`right_arm_0.pos` …) and, with `use_gripper`, the grippers (`right_gripper_0.pos`, 1 open / 0 closed). Pair it with `Rby1` in `action_mode="joint"` |
-| Robot `rby1_ft` | `lerobot_robot_rby1.Rby1` plus `use_ft_sensor`, which adds `<side>_ft.force_x…torque_z` to the observation |
+| Robot `rby1_ft` | `lerobot_robot_rby1.Rby1` plus `use_ft_sensor`, which adds `<side>_ft.force_x…torque_z` to the observation. Joint impedance is on by default with the standalone gains (`ARM_STIFFNESS`, `ARM_TORQUE_LIMIT`, `ARM_DAMPING_RATIO`) |
 
 The dataset records what the follower robot reports: actual joint positions always, and grippers (`use_gripper`), cameras (`cameras`)
 and force/torque (`use_ft_sensor`) when enabled. The action is the joint positions the teleoperator sent.
@@ -316,8 +316,10 @@ Things to know:
 
 - The teleoperator only reads the robot state. Power, ready pose and commands belong to the follower robot, which sends the latest action at the dataset rate.
 - `--teleop.robot_model` is required and never detected, like `--model`.
-- Gripper, impedance on/off and impedance gains in the teleoperator default to the `Rby1Config` defaults, so they follow changes there.
+- Gripper, impedance on/off and impedance gains in the teleoperator default to the `rby1_ft` defaults, so they follow changes there.
   If you override `--robot.use_gripper`, `--robot.use_joint_impedance` or `--robot.joint_impedance_arm_*`, pass the same value to `--teleop.*`.
+  `rby1_ft` defaults to joint impedance with the standalone gains; plain `--robot.type=rby1` keeps the rby1-lerobot defaults
+  (impedance off, stiffness `[1075, 990, 580, 265, 190, 205, 300]`), so pass those values to `--teleop.*` too. Position control: `--robot.use_joint_impedance=false --teleop.use_joint_impedance=false`.
 - Keep `--robot.use_torso=false` (the default); the teleoperator produces no torso action.
 - LeRobot connects the teleoperator before the robot. The teleoperator therefore starts tracking on the first action, after the robot reached its ready pose.
 - The follower ramps its command minimum time from 5 s down to 0.07 s over the first 5 s, so the arms follow slowly right after start.
