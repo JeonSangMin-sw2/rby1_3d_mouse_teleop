@@ -255,6 +255,7 @@ No fixed test moves are needed: pushes and releases are found from the logged mo
 | Item | Meaning |
 |---|---|
 | Loop | Period p50/p90/p99/max and IK time of both arms |
+| Mouse input dropped while held | % of cycles where the mouse was held (any raw axis above 0.05) but no report came for over 0.1 s, so the input was zeroed and the arm stopped and restarted; number of gaps and the longest [ms]. A high value means the stutter comes from the mouse link (receiver range, battery, USB), not the control parameters |
 | Steady move / rotate | While the input is held still: lag of the actual hand behind the sent pose [s], and the lead actually applied [s]. A lead well above the lag overshoots on stop |
 | Release, hand translation | Per release (push ≥ 0.2 s): how far the hand was ahead of the target, and how far it went past where it finally rested [mm], mean ± SE, also split by the input just before release |
 | Release, rotation | The same for rotation [deg] |

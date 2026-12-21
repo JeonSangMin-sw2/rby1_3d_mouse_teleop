@@ -21,6 +21,8 @@ RELEASE_WINDOW_S = 1.5  # the hand is judged this long after release, or until t
 RELEASE_MIN_WINDOW_S = 0.6
 JUMP_MARGIN_MM = 2.0  # log time and loop dt differ by a few ms, which alone made 1-1.5 mm false jumps (simulator 12/21)
 TORQUE_NEAR_LIMIT = 0.9  # ff torque above this fraction of ARM_TORQUE_LIMIT counts as near the limit
+HELD_INPUT = 0.05  # raw mouse axis above this counts as held (SpaceMouse.DEADZONE in the teleop)
+RAW_KEYS = ("x", "y", "z", "roll", "pitch", "yaw")
 
 
 class Log:
@@ -137,6 +139,20 @@ def push_runs(log, side):
             releases.append((i, j0, e, "move+rotate" if moved and turned else "move" if moved else "rotate"))
 
     return inp, push, releases
+
+
+def input_dropouts(log, side):
+    """(dropped, held, gaps, longest gap [ms]) of cycles where the mouse was held but no report came within INPUT_TIMEOUT_S.
+
+    The teleop zeroes such input, so the arm stops and restarts while the hand still holds the mouse (12/21 impedance log: 43%).
+    """
+    held = np.any(np.abs(log.stack([f"{side}_raw_{key}" for key in RAW_KEYS])) > HELD_INPUT, axis=1)
+    dropped = held & (log.col(f"{side}_raw_fresh") == 0)
+    edges = np.diff(np.concatenate(([0], dropped.astype(int), [0])))
+    starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+    t = log.t
+    longest = max((1000.0 * (t[min(e, len(t) - 1)] - t[s]) for s, e in zip(starts, ends)), default=0.0)
+    return int(dropped.sum()), int(held.sum()), len(starts), longest
 
 
 def rotations(log, side, name):
@@ -294,6 +310,15 @@ def analyze(log):
 
         row = dict(summary, side=side)
         print(f"  {side}: pushed in {100 * push.mean():.0f}% of cycles, {len(releases)} releases judged")
+        skip = missing(log, [f"{side}_raw_{key}" for key in RAW_KEYS] + [f"{side}_raw_fresh"])
+
+        if skip:
+            print(f"    Mouse input dropped while held: {skip}")
+        else:
+            dropped, held, gaps, longest = input_dropouts(log, side)
+            row["drop_pct"] = 100.0 * dropped / held if held else np.nan
+            print(f"    Mouse input dropped while held: {row['drop_pct']:.1f}% of held cycles ({dropped}/{held}), "
+                  f"{gaps} gaps, longest {longest:.0f} ms")
 
         skip = missing(log, [f"{side}_{name}_{key}" for name in ("command", "lead") for key in ("x", "rx")])
 
@@ -373,7 +398,7 @@ def analyze(log):
 
 def compare(rows):
     print("\n== Comparison (means per arm; lag/lead are medians while pushing steadily)")
-    columns = (("log", "{}"), ("side", "{}"), ("mode", "{}"), ("period_ms", "{:.1f}"), ("lag_s", "{:.3f}"), ("lead_s", "{:.3f}"),
+    columns = (("log", "{}"), ("side", "{}"), ("mode", "{}"), ("period_ms", "{:.1f}"), ("drop_pct", "{:.1f}"), ("lag_s", "{:.3f}"), ("lead_s", "{:.3f}"),
                ("ahead_mm", "{:.1f}"), ("past_mm", "{:.1f}"), ("past_deg", "{:.1f}"), ("slide_mm", "{:.1f}"), ("near_pct", "{:.0f}"))
     table = [[name for name, _ in columns]]
 
