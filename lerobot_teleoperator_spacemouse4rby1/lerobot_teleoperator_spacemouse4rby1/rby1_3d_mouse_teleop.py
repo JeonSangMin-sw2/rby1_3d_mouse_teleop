@@ -15,6 +15,7 @@ import re
 import select
 import shutil
 import signal
+import socket
 import sys
 import threading
 import time
@@ -851,7 +852,11 @@ class IkSolver:
 
 
 class Gripper:
-    """Drives /dev/rby1_gripper directly, like SDK example 35. Opens only on the robot UPC; homing in connect() moves the fingers end to end."""
+    """Drives /dev/rby1_gripper directly, like SDK example 35. Opens only on the robot UPC; homing in connect() moves the fingers end to end.
+
+    With remote="host:port" every call goes instead to examples/gripper_server.py running on the UPC (one text line per call).
+    Gripper power (tool flange 12 V) is not switched here: the teleop sets it in Robot, and for the server it is switched by hand.
+    """
 
     IDS = {"right": 0, "left": 1}
     BAUD_RATE = 2_000_000
@@ -860,27 +865,46 @@ class Gripper:
     LOOP_PERIOD_S = 0.1
     HOMING_STILL_COUNT = 30  # an end is reached after this many cycles without encoder change (value from example 35)
     HOMING_TIMEOUT_S = 15.0
+    # Remote reply waits: init covers both homing directions plus setup.
+    REMOTE_TIMEOUT_S = {"init": 2 * HOMING_TIMEOUT_S + 10.0}
+    REMOTE_DEFAULT_TIMEOUT_S = 5.0
 
-    def __init__(self):
+    def __init__(self, remote=None):
+        self._remote = remote
+        self._sock = None
+        self._reader = None
         self._bus = None
         self._ids = list(self.IDS.values())
         self._min_q = np.full(len(self._ids), np.inf)
         self._max_q = np.full(len(self._ids), -np.inf)
         self._target_q = None
+        self._closed = None
+        self._homed = False
         self._lock = threading.Lock()
+        self._bus_lock = threading.Lock()  # the loop thread writes while status() reads
         self._running = False
         self._thread = None
 
     def connect(self):
-        self._bus = rby.DynamixelBus(upc.GripperDeviceName)
+        """Initialize: homing, then hold both grippers open. Calling it again re-homes (needed after power is switched off and on)."""
+        if self._remote is not None:
+            self._call("init")
+            return
 
-        if not self._bus.open_port():
-            raise RuntimeError(
-                f"Could not open the gripper port: {upc.GripperDeviceName}. Without a gripper or off the robot UPC, run with --no_gripper."
-            )
+        self._stop()
 
-        if not self._bus.set_baud_rate(self.BAUD_RATE):
-            raise RuntimeError("Could not set the gripper baud rate.")
+        if self._bus is None:
+            bus = rby.DynamixelBus(upc.GripperDeviceName)
+
+            if not bus.open_port():
+                raise RuntimeError(
+                    f"Could not open the gripper port: {upc.GripperDeviceName}. Without a gripper or off the robot UPC, run with --no_gripper."
+                )
+
+            if not bus.set_baud_rate(self.BAUD_RATE):
+                raise RuntimeError("Could not set the gripper baud rate.")
+
+            self._bus = bus
 
         self._bus.set_torque_constant([1.0] * len(self._ids))
 
@@ -892,10 +916,76 @@ class Gripper:
         self._home()
         self._set_mode(rby.DynamixelBus.CurrentBasedPositionControlMode)
         self._bus.group_sync_write_send_torque([(i, self.HOLD_TORQUE) for i in self._ids])
+        self._homed = True
         self.set_closed({side: False for side in self.IDS})
         self._running = True
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
+
+    def status(self):
+        """Whether homed, the last closed command, encoders (None when the read fails, e.g. gripper power off) and homed range per arm."""
+        if self._remote is not None:
+            return self._call("status")
+
+        encoders = None
+
+        if self._homed:
+            with self._bus_lock:
+                read = self._bus.group_fast_sync_read_encoder(self._ids)
+
+            # A failed or partial read is reported as null rather than an old value; the server treats it as no response.
+            by_id = dict(read) if read is not None else {}
+
+            if all(dev_id in by_id for dev_id in self._ids):
+                encoders = {side: float(by_id[dev_id]) for side, dev_id in self.IDS.items()}
+
+        return {
+            "initialized": self._homed,
+            "closed": None if self._closed is None else dict(self._closed),
+            "encoder": encoders,
+            "range": None if not self._homed else {
+                side: [float(self._min_q[k]), float(self._max_q[k])] for k, side in enumerate(self.IDS)
+            },
+        }
+
+    def _call(self, command):
+        """Send one command line and wait for its reply: "ok [json]" or "error <message>"."""
+        try:
+            if self._sock is None:
+                host, _, port = self._remote.rpartition(":")
+                self._sock = socket.create_connection((host, int(port)), timeout=self.REMOTE_DEFAULT_TIMEOUT_S)
+                self._reader = self._sock.makefile("r", encoding="utf-8", newline="\n")
+
+            self._sock.settimeout(self.REMOTE_TIMEOUT_S.get(command.split()[0], self.REMOTE_DEFAULT_TIMEOUT_S))
+            self._sock.sendall((command + "\n").encode("utf-8"))
+            reply = self._reader.readline()
+        except (OSError, ValueError) as error:
+            # After a timeout a late reply could be read as the answer to the next command, so drop the connection.
+            self._close_remote()
+            raise ConnectionError(f"Gripper server {self._remote}: {command!r} failed ({error}).") from error
+
+        if not reply:
+            self._close_remote()
+            raise ConnectionError(f"Gripper server {self._remote} closed the connection during {command!r}.")
+
+        kind, _, body = reply.strip().partition(" ")
+
+        if kind == "error":
+            raise RuntimeError(f"Gripper server: {command!r} failed: {body}")
+
+        if kind != "ok":
+            self._close_remote()
+            raise RuntimeError(f"Gripper server sent an unexpected reply to {command!r}: {reply.strip()!r}")
+
+        return json.loads(body) if body else None
+
+    def _close_remote(self):
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            finally:
+                self._sock = None
+                self._reader = None
 
     def _set_mode(self, mode):
         self._bus.group_sync_write_torque_enable([(i, 0) for i in self._ids])
@@ -906,6 +996,9 @@ class Gripper:
         """Push both ways and use where the encoders stop as the range. Still cycles are cumulative (consecutive never ends if it jitters at the end)."""
         self._set_mode(rby.DynamixelBus.CurrentControlMode)
         q = np.zeros(len(self._ids))
+        # A power cycle can move the encoder origin, so a re-home starts from an empty range.
+        self._min_q = np.full(len(self._ids), np.inf)
+        self._max_q = np.full(len(self._ids), -np.inf)
 
         for direction in (1.0, -1.0):
             previous = None
@@ -943,32 +1036,62 @@ class Gripper:
 
     def set_closed(self, closed):
         """closed: arm -> bool. On the real gripper closed is the max encoder and open the min. Opens only MAX_GRIPPER_OPEN."""
+        if self._remote is not None:
+            self._call(f"closed {int(bool(closed['right']))} {int(bool(closed['left']))}")
+            return
+
+        if not self._homed:
+            raise RuntimeError("The gripper is not initialized: call connect() first.")
+
         opening = np.array([0.0 if closed[side] else MAX_GRIPPER_OPEN / 1000.0 for side in self.IDS])
 
         with self._lock:
             self._target_q = self._max_q - opening * (self._max_q - self._min_q)
+            self._closed = {side: bool(closed[side]) for side in self.IDS}
 
     def _loop(self):
         while self._running:
             with self._lock:
                 target = self._target_q
 
-            self._bus.group_sync_write_send_position([(dev_id, q) for dev_id, q in zip(self._ids, target.tolist())])
+            with self._bus_lock:
+                self._bus.group_sync_write_send_position([(dev_id, q) for dev_id, q in zip(self._ids, target.tolist())])
+
             time.sleep(self.LOOP_PERIOD_S)
 
-    def disconnect(self):
+    def _stop(self):
+        """Stop the position loop and turn torque off; the port stays open for the next connect()."""
         self._running = False
+        self._homed = False
+        self._closed = None
 
         if self._thread is not None:
             self._thread.join(timeout=1.0)
             self._thread = None
 
         if self._bus is not None:
-            # DynamixelBus (SDK 0.10) has no close_port; turn torque off and drop the object.
+            self._bus.group_sync_write_torque_enable([(i, 0) for i in self._ids])
+
+    def disconnect(self):
+        """Torque off and release the port. Remote: the server does that ("release"), then the connection closes.
+
+        Without an open connection there is nothing to release: the server already let go when it dropped the connection,
+        or (after a client crash) it holds the last command until a client sends release or the gripper loses power.
+        """
+        if self._remote is not None:
             try:
-                self._bus.group_sync_write_torque_enable([(i, 0) for i in self._ids])
+                if self._sock is not None:
+                    self._call("release")
             finally:
-                self._bus = None
+                self._close_remote()
+
+            return
+
+        try:
+            self._stop()
+        finally:
+            # DynamixelBus (SDK 0.10) has no close_port; dropping the object releases it.
+            self._bus = None
 
 
 class Robot:

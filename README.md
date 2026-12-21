@@ -7,6 +7,8 @@ The same teleop is also available as a [LeRobot](#lerobot) teleoperator for reco
 | File | Purpose |
 |---|---|
 | `examples/rby1_3d_mouse_teleop.py` | The whole standalone teleop. Settings are at the top of the file |
+| `examples/gripper_server.py` | Runs on the UPC and takes gripper commands over TCP ([remote gripper](#remote-gripper)) |
+| `examples/check_gripper.py` | Drives the gripper alone through `gripper_server.py` from another PC |
 | `check_mouse.py` | Checks that the mice are detected and send input (does not use the robot) |
 | `check_ft.py` | Checks that both wrist force/torque sensors report at the robot's 100 Hz rate (read-only, does not move the robot) |
 | `analyze_log.py` | Summarizes run logs for tuning: lag, motion after release, torque headroom, slowdowns (read-only) |
@@ -279,6 +281,53 @@ Connects without powering or moving the robot, samples the robot state at 100 Hz
 Push gently on a wrist to see it react. Each arm passes only if its values fit a float32 dataset, change during the run,
 and every sample is no older than one control period (10 ms), so the FT maps 1:1 onto the joint angles of the same robot state.
 It exits with code 1 and the reasons otherwise. The simulator has no FT sensor and fails.
+
+## Remote gripper
+
+`Gripper(remote="host:port")` sends the same calls (`connect`, `set_closed`, `status`, `disconnect`) to `examples/gripper_server.py` on the UPC.
+Without `remote` it drives `/dev/rby1_gripper` directly, as the teleop does.
+Gripper power (tool flange 12 V) is switched on by hand before `init`; the server does not touch it.
+
+> [!WARNING]
+> `init` moves the fingers end to end. Do not run the server together with the teleop on the gripper: both would drive `/dev/rby1_gripper`.
+
+On the UPC:
+
+```bash
+python examples/gripper_server.py
+```
+
+It listens on `127.0.0.1:5555` only and does not connect to the robot. `Ctrl+C` stops it and turns gripper torque off.
+`--host 0.0.0.0` accepts direct connections, but then anyone on the network can move the gripper.
+
+On the other PC, open a tunnel through the UPC's SSH port and keep it open:
+
+```bash
+ssh -p 2222 -L 5555:127.0.0.1:5555 nvidia@192.168.1.30
+```
+
+Then in a second terminal:
+
+```bash
+python examples/check_gripper.py --remote 127.0.0.1:5555
+```
+
+Type `init` → `close` / `open` (optionally `right` or `left`) → `status` → `quit` (releases the gripper: torque off).
+`status` shows the encoders as read, so wait a moment after a command to see where the fingers ended up.
+
+While the gripper is initialized the server reads its encoders every 0.2 s. With no reply for 1 s (e.g. 12 V switched off) it releases
+the gripper, tells the client `gripper lost`, closes that connection and waits for the next one.
+The next command from `check_gripper.py` connects again; run `init` once the power is back.
+
+The server answers one line per command, `ok [json]` or `error <message>`, and takes one client at a time.
+A client that drops without `release` (crash, network) leaves the gripper holding its last command until a release or a power loss.
+
+| Command | Action |
+|---|---|
+| `init` | Homing, then both open |
+| `closed <right> <left>` | `1` closed, `0` open |
+| `status` | Initialized, last closed command, encoders, homed range |
+| `release` | Torque off and release the port (`Gripper.disconnect()` sends it) |
 
 ## LeRobot
 
