@@ -47,7 +47,9 @@ LINEAR_VELOCITY = 0.1  # hand speed at full mouse push [m/s]
 ANGULAR_VELOCITY = 0.5  # hand rotation speed at full mouse twist [rad/s]
 
 # --- Impedance gains (--mode impedance) ---
-ARM_STIFFNESS = [150.0, 150.0, 150.0, 150.0, 150.0, 150.0, 150.0]
+# rby1-lerobot config_rby1.py default (4ccfb03) with arm_0 1075 -> 900. 2026-12-21 user: "lerobot default ... j0 only goes over 1000, so lower it to about 900".
+# The lead times below were measured at the old stiffness 150; retune them from analyze_log (lag vs lead).
+ARM_STIFFNESS = [900.0, 990.0, 580.0, 265.0, 190.0, 205.0, 300.0]
 ARM_TORQUE_LIMIT = [40.0, 40.0, 40.0, 30.0, 30.0, 30.0, 30.0]
 ARM_DAMPING_RATIO = 1.0
 # Velocity compensation: send a pose ahead by commanded hand velocity × this time (straight line in hand space). 0 disables it.
@@ -87,7 +89,7 @@ class SpaceMouse:
         ((1.0, 0.0), "right (+X)"),
         ((-1.0, 0.0), "left (-X)"),
     )
-    DEADZONE = 0.05  # mouse input below this is ignored
+    DEADZONE = 0.05  # translation or rotation input shorter than this (vector length) is ignored
     INPUT_TIMEOUT_S = 0.1  # mouse axis input older than this counts as zero
     COMBO_WINDOW_S = 0.4  # pressing both buttons within this time toggles the gripper
     # Sensitivity curve (always on): larger is slower for small pushes, 0 is linear. 10 gives 23% at half push. A full push stays 1.
@@ -275,15 +277,26 @@ class SpaceMouse:
     def to_base(cls, axes, device_to_base):
         """Apply the deadzone and sensitivity curve to the 6 mouse axes and convert to base-frame input."""
         axes = np.clip(np.asarray(axes, dtype=float), -1.0, 1.0)
-        # Stretch the range outside the deadzone back to 0..1.
-        axes = np.sign(axes) * np.maximum(np.abs(axes) - cls.DEADZONE, 0.0) / (1.0 - cls.DEADZONE)
         parts = []
 
         for vector, temperature in ((axes[:3], cls.TRANSLATION_CURVE_TEMPERATURE), (axes[3:], cls.ROTATION_CURVE_TEMPERATURE)):
             vector = vector / max(1.0, np.linalg.norm(vector))  # keep diagonal input at magnitude <= 1
-            parts.append(device_to_base @ cls.curve(vector, temperature))
+            parts.append(device_to_base @ cls.curve(cls.radial_deadzone(vector), temperature))
 
         return np.concatenate(parts)
+
+    @classmethod
+    def radial_deadzone(cls, vector):
+        """Remove DEADZONE from the vector length (0..1) and stretch the rest back to 0..1; the direction is kept.
+
+        A per-axis deadzone bent small diagonal pushes 10-16° toward the larger axis (12/21 log). 2026-12-21 user chose the radial one.
+        """
+        length = np.linalg.norm(vector)
+
+        if length <= cls.DEADZONE:
+            return np.zeros_like(vector)
+
+        return vector * ((length - cls.DEADZONE) / (1.0 - cls.DEADZONE) / length)
 
     @staticmethod
     def curve(vector, temperature):

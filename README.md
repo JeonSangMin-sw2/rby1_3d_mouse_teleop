@@ -205,6 +205,7 @@ Impedance mode does not discard it and finishes moving to the target sent by the
 Impedance only produces force once command and actual angles diverge, so it follows later than position control. The lag becomes a shortfall when you release the mouse.
 Setting `IMPEDANCE_LINEAR_LEAD_S`·`IMPEDANCE_ANGULAR_LEAD_S` above 0 sends a pose ahead by commanded hand velocity × that time (on a straight line in hand space) to reduce the lag.
 The defaults are 0.2 s (linear) and 0.1 s (angular), measured on the real robot at stiffness 150 (lag about 0.20 s).
+`ARM_STIFFNESS` is now the rby1-lerobot default with arm_0 lowered to 900, so the lag is likely shorter: retune the lead times as below.
 0.3 s, tuned in the simulator, made the real hand run about 11 mm ahead and get pulled back on stop. During rotation it slid 16–23 mm, because joints follow a rotation lead unevenly.
 The simulator has large joint inertia and damping and differs from the real robot, so **retune as below on the real robot or another robot.**
 
@@ -255,7 +256,7 @@ No fixed test moves are needed: pushes and releases are found from the logged mo
 | Item | Meaning |
 |---|---|
 | Loop | Period p50/p90/p99/max and IK time of both arms |
-| Mouse input dropped while held | % of cycles where the mouse was held (any raw axis above 0.05) but no report came for over 0.1 s, so the input was zeroed and the arm stopped and restarted; number of gaps and the longest [ms]. A high value means the stutter comes from the mouse link (receiver range, battery, USB), not the control parameters |
+| Mouse input dropped while held | % of cycles where the mouse was held (raw translation or rotation vector longer than 0.05) but no report came for over 0.1 s, so the input was zeroed and the arm stopped and restarted; number of gaps and the longest [ms]. A high value means the stutter comes from the mouse link (receiver range, battery, USB), not the control parameters |
 | Steady move / rotate | While the input is held still: lag of the actual hand behind the sent pose [s], and the lead actually applied [s]. A lead well above the lag overshoots on stop |
 | Release, hand translation | Per release (push ≥ 0.2 s): how far the hand was ahead of the target, and how far it went past where it finally rested [mm], mean ± SE, also split by the input just before release |
 | Release, rotation | The same for rotation [deg] |

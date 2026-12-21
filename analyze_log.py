@@ -21,7 +21,7 @@ RELEASE_WINDOW_S = 1.5  # the hand is judged this long after release, or until t
 RELEASE_MIN_WINDOW_S = 0.6
 JUMP_MARGIN_MM = 2.0  # log time and loop dt differ by a few ms, which alone made 1-1.5 mm false jumps (simulator 12/21)
 TORQUE_NEAR_LIMIT = 0.9  # ff torque above this fraction of ARM_TORQUE_LIMIT counts as near the limit
-HELD_INPUT = 0.05  # raw mouse axis above this counts as held (SpaceMouse.DEADZONE in the teleop)
+HELD_INPUT = 0.05  # raw translation or rotation vector longer than this counts as held (SpaceMouse.DEADZONE in the teleop)
 RAW_KEYS = ("x", "y", "z", "roll", "pitch", "yaw")
 
 
@@ -146,7 +146,8 @@ def input_dropouts(log, side):
 
     The teleop zeroes such input, so the arm stops and restarts while the hand still holds the mouse (12/21 impedance log: 43%).
     """
-    held = np.any(np.abs(log.stack([f"{side}_raw_{key}" for key in RAW_KEYS])) > HELD_INPUT, axis=1)
+    raw = np.clip(log.stack([f"{side}_raw_{key}" for key in RAW_KEYS]), -1.0, 1.0)
+    held = (np.linalg.norm(raw[:, :3], axis=1) > HELD_INPUT) | (np.linalg.norm(raw[:, 3:], axis=1) > HELD_INPUT)
     dropped = held & (log.col(f"{side}_raw_fresh") == 0)
     edges = np.diff(np.concatenate(([0], dropped.astype(int), [0])))
     starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
