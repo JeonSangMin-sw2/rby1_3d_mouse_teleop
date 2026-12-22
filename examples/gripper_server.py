@@ -1,8 +1,7 @@
 """Run on the robot UPC: owns /dev/rby1_gripper and takes gripper commands over TCP. Gripper power (tool flange 12 V) is switched by hand.
 
     python examples/gripper_server.py                                    # on the UPC, listens on 127.0.0.1:5555
-    ssh -p 2222 -L 5555:127.0.0.1:5555 nvidia@192.168.1.30               # on the other PC, then
-    python examples/check_gripper.py --remote 127.0.0.1:5555
+    python examples/check_gripper.py --rpc_ip 192.168.1.40               # on the other PC: opens the SSH tunnel itself
 
 Protocol: one UTF-8 line per command, one line per reply, "ok [json]" or "error <message>".
     init                     homing (the fingers move end to end), then both open
@@ -20,13 +19,17 @@ import json
 import socket
 import sys
 import threading
+import time
 
-from rby1_3d_mouse_teleop import Gripper
+from rby1_3d_mouse_teleop_pc import Gripper
 
-DEFAULT_PORT = 5555
+DEFAULT_PORT = Gripper.SERVER_PORT  # where Gripper(rpc_ip=...) points its SSH tunnel
 CHECK_PERIOD_S = 0.2
 # 2026-12-21 user: "release when the signal stops (12 V off) and wait again". 5 x 0.2 s = 1 s was proposed and the plan approved.
 CHECK_FAILURES = 5
+# A client that reconnects right after leaving (release, gripper lost) can arrive before the old session has seen the close;
+# wait this long for it before refusing the new client as a second one.
+SESSION_HANDOVER_S = 1.0
 
 
 class GripperServer:
@@ -126,6 +129,21 @@ class GripperServer:
 
             self.log(f"{name} disconnected")
 
+    def _take_slot(self, conn, name):
+        """Make this the connected client, once the previous session ended (waits up to SESSION_HANDOVER_S)."""
+        deadline = time.monotonic() + SESSION_HANDOVER_S
+
+        while True:
+            with self._client_lock:
+                if self._client is None:
+                    self._client = (conn, name)
+                    return True
+
+            if time.monotonic() > deadline:
+                return False
+
+            time.sleep(0.02)
+
     def serve(self):
         """Accept clients until stop is set; with no client it just waits."""
         threading.Thread(target=self.check_gripper, daemon=True).start()
@@ -139,13 +157,7 @@ class GripperServer:
 
             name = f"{address[0]}:{address[1]}"
 
-            with self._client_lock:
-                busy = self._client is not None
-
-                if not busy:
-                    self._client = (conn, name)
-
-            if busy:
+            if not self._take_slot(conn, name):
                 self.log(f"{name} refused: another client is connected")
 
                 with conn:

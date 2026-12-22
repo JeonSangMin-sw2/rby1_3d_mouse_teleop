@@ -7,7 +7,8 @@ The same teleop is also available as a [LeRobot](#lerobot) teleoperator for reco
 | File | Purpose |
 |---|---|
 | `examples/rby1_3d_mouse_teleop.py` | The whole standalone teleop. Settings are at the top of the file |
-| `examples/gripper_server.py` | Runs on the UPC and takes gripper commands over TCP ([remote gripper](#remote-gripper)) |
+| `examples/rby1_3d_mouse_teleop_pc.py` | The same teleop run from a PC, with the gripper through the UPC ([PC teleop](#pc-teleop-and-remote-gripper)). Teleop changes go into both files |
+| `examples/gripper_server.py` | Runs on the UPC and takes gripper commands over TCP |
 | `examples/check_gripper.py` | Drives the gripper alone through `gripper_server.py` from another PC |
 | `check_mouse.py` | Checks that the mice are detected and send input (does not use the robot) |
 | `check_ft.py` | Checks that both wrist force/torque sensors report at the robot's 100 Hz rate (read-only, does not move the robot) |
@@ -282,10 +283,28 @@ Push gently on a wrist to see it react. Each arm passes only if its values fit a
 and every sample is no older than one control period (10 ms), so the FT maps 1:1 onto the joint angles of the same robot state.
 It exits with code 1 and the reasons otherwise. The simulator has no FT sensor and fails.
 
-## Remote gripper
+## PC teleop and remote gripper
 
-`Gripper(remote="host:port")` sends the same calls (`connect`, `set_closed`, `status`, `disconnect`) to `examples/gripper_server.py` on the UPC.
-Without `remote` it drives `/dev/rby1_gripper` directly, as the teleop does.
+`examples/rby1_3d_mouse_teleop_pc.py` is the standalone teleop for a PC with the 3D mice, off the robot.
+`/dev/rby1_gripper` is only on the UPC, so with `--gripper_user` the gripper goes through `examples/gripper_server.py` there,
+over an SSH tunnel to the `--address` host (port 2222). `--gripper_user` alone means the user `nvidia`.
+
+```bash
+python examples/rby1_3d_mouse_teleop_pc.py --address 192.168.1.40:50051 --model a --mode impedance --gripper_user
+```
+
+Start `gripper_server.py` on the UPC first (below), and install an SSH key (below): a password prompt cannot be answered while the monitor runs.
+The tool flange 12 V is switched on through the robot connection, as in the UPC teleop. Gripper commands are sent from their own thread,
+so the 100 Hz control loop never waits on the network. A gripper failure (e.g. `gripper lost`) shows in the monitor log and the arms keep going;
+restart the teleop to initialize the gripper again. On exit the gripper is released (torque off) and the tunnel closed.
+
+The classes are in `rby1_3d_mouse_teleop_pc.py`; `gripper_server.py` and `check_gripper.py` import them from there.
+`lerobot_teleoperator_spacemouse4rby1/check_sync.py` fails if this file differs from `rby1_3d_mouse_teleop.py` outside its remote gripper parts
+(the gripper classes, `Robot.__init__` / `connect` / `_make_gripper`, `main`, imports); carry teleop changes over by hand.
+
+`Gripper(rpc_ip="192.168.1.40")` sends the same calls (`connect`, `set_closed`, `status`, `disconnect`) to `examples/gripper_server.py` on the UPC.
+It opens the SSH tunnel itself (`nvidia@<rpc_ip>`, port 2222; another user with `user=`) and closes it in `disconnect()`.
+`Gripper(remote="host:port")` connects directly instead, without SSH. Without either it drives `/dev/rby1_gripper` directly, as the teleop does.
 Gripper power (tool flange 12 V) is switched on by hand before `init`; the server does not touch it.
 
 > [!WARNING]
@@ -300,26 +319,30 @@ python examples/gripper_server.py
 It listens on `127.0.0.1:5555` only and does not connect to the robot. `Ctrl+C` stops it and turns gripper torque off.
 `--host 0.0.0.0` accepts direct connections, but then anyone on the network can move the gripper.
 
-On the other PC, open a tunnel through the UPC's SSH port and keep it open:
+On the other PC, give the RPC address:
 
 ```bash
-ssh -p 2222 -L 5555:127.0.0.1:5555 nvidia@192.168.1.30
+python examples/check_gripper.py --rpc_ip 192.168.1.40
 ```
 
-Then in a second terminal:
+ssh asks for the password on that terminal, and again whenever the tunnel has to be reopened. An SSH key avoids it (once, by hand):
 
 ```bash
-python examples/check_gripper.py --remote 127.0.0.1:5555
+ssh-copy-id -p 2222 nvidia@192.168.1.40
 ```
+
+`--user` sets another SSH user. `--remote 127.0.0.1:5555` connects without SSH, e.g. through `ssh -p 2222 -L 5555:127.0.0.1:5555 nvidia@192.168.1.40` opened by hand.
 
 Type `init` → `close` / `open` (optionally `right` or `left`) → `status` → `quit` (releases the gripper: torque off).
 `status` shows the encoders as read, so wait a moment after a command to see where the fingers ended up.
 
 While the gripper is initialized the server reads its encoders every 0.2 s. With no reply for 1 s (e.g. 12 V switched off) it releases
 the gripper, tells the client `gripper lost`, closes that connection and waits for the next one.
-The next command from `check_gripper.py` connects again; run `init` once the power is back.
+The next command from `check_gripper.py` connects again (through the same tunnel); run `init` once the power is back.
+If the tunnel itself ends (network), the call fails with ssh's message and the next call opens a new tunnel.
 
 The server answers one line per command, `ok [json]` or `error <message>`, and takes one client at a time.
+A client arriving while the previous one is leaving waits up to 1 s for it; after that it is refused.
 A client that drops without `release` (crash, network) leaves the gripper holding its last command until a release or a power loss.
 
 | Command | Action |
@@ -341,7 +364,7 @@ pip install -e lerobot_teleoperator_spacemouse4rby1
 | Name | What it is |
 |---|---|
 | Teleoperator `spacemouse4rby1` | Same mouse handling, IK and speed limits as the standalone teleop, run in a 100 Hz background thread. The action is the joint positions of both arms (`right_arm_0.pos` …) and, with `use_gripper`, the grippers (`right_gripper_0.pos`, 1 open / 0 closed). Pair it with `Rby1` in `action_mode="joint"` |
-| Robot `rby1_ft` | `lerobot_robot_rby1.Rby1` plus `use_ft_sensor`, which adds `<side>_ft.force_x…torque_z` to the observation. Joint impedance is on by default with the standalone gains (`ARM_STIFFNESS`, `ARM_TORQUE_LIMIT`, `ARM_DAMPING_RATIO`) |
+| Robot `rby1_ft` | `lerobot_robot_rby1.Rby1` plus `use_ft_sensor` (on by default), which adds `<side>_ft.force_x…torque_z` to the observation. Joint impedance is on by default with the standalone gains (`ARM_STIFFNESS`, `ARM_TORQUE_LIMIT`, `ARM_DAMPING_RATIO`) |
 
 The dataset records what the follower robot reports: actual joint positions always, and grippers (`use_gripper`), cameras (`cameras`)
 and force/torque (`use_ft_sensor`) when enabled. The action is the joint positions the teleoperator sent.
@@ -349,17 +372,24 @@ and force/torque (`use_ft_sensor`) when enabled. The action is the joint positio
 Simulator example (teleop only):
 
 ```bash
-lerobot-teleoperate --robot.type=rby1_ft --robot.address=127.0.0.1:50051 --robot.model=m --robot.use_gripper=false \
+lerobot-teleoperate --robot.type=rby1_ft --robot.address=127.0.0.1:50051 --robot.model=m --robot.use_gripper=false --robot.use_ft_sensor=false \
   --teleop.type=spacemouse4rby1 --teleop.robot_address=127.0.0.1:50051 --teleop.robot_model=m --teleop.use_gripper=false --fps=30
 ```
 
-Recording on the real robot:
+Recording on the real robot with the head and left wrist cameras, uploaded to the Hugging Face Hub when recording ends (`hf auth login` first):
 
 ```bash
-lerobot-record --robot.type=rby1_ft --robot.address=192.168.30.1:50051 --robot.model=a --robot.use_ft_sensor=true \
+CAMS='{head: {type: intelrealsense, serial_number_or_name: "244222071918", width: 640, height: 480, fps: 30}, left_wrist: {type: intelrealsense, serial_number_or_name: "260322277837", width: 480, height: 640, fps: 30, rotation: 90}}'
+lerobot-record --robot.type=rby1_ft --robot.address=192.168.30.1:50051 --robot.model=a --robot.cameras="$CAMS" \
   --teleop.type=spacemouse4rby1 --teleop.robot_address=192.168.30.1:50051 --teleop.robot_model=a \
-  --dataset.repo_id=<user>/<name> --dataset.single_task="<task>" --dataset.fps=30
+  --dataset.repo_id=<user>/<name> --dataset.no_stamp=true --dataset.single_task="<task>" --dataset.fps=30 \
+  --dataset.num_episodes=10 --dataset.episode_time_s=300 --dataset.reset_time_s=300 \
+  --dataset.push_to_hub=true --dataset.private=false --play_sounds=false
 ```
+
+`--dataset.no_stamp=true` keeps `repo_id` as given (otherwise a `_YYYYMMDD_HHMMSS` suffix is added); a local dataset of that name must not exist yet.
+The dataset is public (`--dataset.private=false`); `true` makes it private. This only applies when the Hub repo is created; an existing repo keeps its visibility. `--dataset.push_to_hub=false` keeps it local
+(`~/.cache/huggingface/lerobot/<user>/<name>`). In the recording terminal: `n` next episode, `r` re-record, `q` stop.
 
 Things to know:
 
@@ -373,7 +403,8 @@ Things to know:
 - LeRobot connects the teleoperator before the robot. The teleoperator therefore starts tracking on the first action, after the robot reached its ready pose.
 - The follower ramps its command minimum time from 5 s down to 0.07 s over the first 5 s, so the arms follow slowly right after start.
 - Values tuned on the standalone teleop at 100 Hz commands (velocity compensation, `IkSolver.IMPEDANCE_MAX_JOINT_SPEED_RATIO`) may need retuning, since the robot now receives commands at the dataset rate.
-- `rby1_ft` with `use_ft_sensor=true` refuses to start if the sensor values do not fit a float32 dataset. The simulator has no FT sensor and fails this check.
+- `rby1_ft` records force/torque by default and refuses to start if the sensor values do not fit a float32 dataset.
+  The simulator has no FT sensor and fails this check: pass `--robot.use_ft_sensor=false` there.
 - The plugin holds a copy of `examples/rby1_3d_mouse_teleop.py`. After changing the example, check and update the copy:
 
 ```bash

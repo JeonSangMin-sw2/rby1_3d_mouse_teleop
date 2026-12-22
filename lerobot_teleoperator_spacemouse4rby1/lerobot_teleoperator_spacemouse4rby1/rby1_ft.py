@@ -24,7 +24,8 @@ class Rby1FTConfig(Rby1Config):
     joint_impedance_arm_torque_limit: list[float] = field(default_factory=lambda: list(core.ARM_TORQUE_LIMIT))
     joint_impedance_damping_ratio: float = core.ARM_DAMPING_RATIO
     # Add <side>_ft.force_x..z [N] and <side>_ft.torque_x..z [Nm] of the enabled arms to the observation.
-    use_ft_sensor: bool = False
+    # 2026-12-22 user: "turn it on by default" (a recording without FT happened). Without a sensor (simulator) pass use_ft_sensor=false.
+    use_ft_sensor: bool = True
 
 
 class Rby1FT(Rby1):

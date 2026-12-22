@@ -1,8 +1,10 @@
 """Try the gripper alone through examples/gripper_server.py on the UPC. Moves only the gripper fingers.
 
-    ssh -p 2222 -L 5555:127.0.0.1:5555 nvidia@192.168.1.30     # keep open, with gripper_server.py running on the UPC
-    python examples/check_gripper.py --remote 127.0.0.1:5555
+    python examples/check_gripper.py --rpc_ip 192.168.1.40                  # SSH tunnel to nvidia@192.168.1.40 port 2222
+    python examples/check_gripper.py --rpc_ip 192.168.1.40 --user other     # another SSH user
+    python examples/check_gripper.py --remote 127.0.0.1:5555                # direct, e.g. through a tunnel opened by hand
 
+gripper_server.py must be running on the UPC. ssh asks for the password on this terminal (an SSH key avoids it).
 Switch the gripper power (tool flange 12 V) on by hand first. Then: init (the fingers move end to end) -> close / open -> quit.
 If the server drops the connection (e.g. 12 V switched off), the next command connects again; run init again after power returns.
 """
@@ -11,7 +13,7 @@ import argparse
 import json
 import sys
 
-from rby1_3d_mouse_teleop import Gripper
+from rby1_3d_mouse_teleop_pc import Gripper
 
 HELP = """commands:
   init                      homing, then both open
@@ -21,8 +23,8 @@ HELP = """commands:
   quit                      release the gripper (torque off) and exit"""
 
 
-def main(remote):
-    gripper = Gripper(remote=remote)
+def main(remote=None, rpc_ip=None, user="nvidia"):
+    gripper = Gripper(remote=remote, rpc_ip=rpc_ip, user=user)
     closed = {"right": False, "left": False}
     print(HELP)
 
@@ -67,11 +69,14 @@ def main(remote):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--remote", default="127.0.0.1:5555", help="gripper server host:port (default 127.0.0.1:5555, the SSH tunnel)")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--rpc_ip", help="RPC address: opens an SSH tunnel to the server through port 2222")
+    target.add_argument("--remote", help="gripper server host:port, connected directly (no SSH)")
+    parser.add_argument("--user", default="nvidia", help="SSH user for --rpc_ip (default nvidia)")
     args = parser.parse_args()
 
     try:
-        main(args.remote)
+        main(args.remote, args.rpc_ip, args.user)
     except (RuntimeError, ConnectionError) as error:
         sys.exit(f"Error: {error}")
     except KeyboardInterrupt:
