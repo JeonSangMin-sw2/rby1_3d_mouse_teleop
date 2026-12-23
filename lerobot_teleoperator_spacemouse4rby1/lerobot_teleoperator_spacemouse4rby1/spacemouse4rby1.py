@@ -87,10 +87,17 @@ class SpaceMouse4Rby1(Teleoperator):
             raise DeviceAlreadyConnectedError(f"{self} is already connected.")
 
         # The IK bounds its impedance lead by torque limit ÷ stiffness, so it must use the follower's gains.
-        core.ARM_STIFFNESS = list(self.config.joint_impedance_arm_stiffness)
+        core.LEFT_ARM_STIFFNESS = list(self.config.joint_impedance_arm_stiffness)
+        core.RIGHT_ARM_STIFFNESS = list(self.config.joint_impedance_arm_stiffness)
         core.ARM_TORQUE_LIMIT = list(self.config.joint_impedance_arm_torque_limit)
         core.ARM_DAMPING_RATIO = self.config.joint_impedance_damping_ratio
         core.check_settings()
+
+        if core.LEFT_ARM_J6_ACCELERATION_LIMIT is not None or core.RIGHT_ARM_J6_ACCELERATION_LIMIT is not None:
+            logger.warning(
+                "LEFT/RIGHT_ARM_J6_ACCELERATION_LIMIT are ignored when recording: "
+                "the follower sends URDF limits × --robot.joint_acceleration_limit_scale."
+            )
         mouse = core.SpaceMouse(say=logger.info)
         arms = None
         mouse.connect()

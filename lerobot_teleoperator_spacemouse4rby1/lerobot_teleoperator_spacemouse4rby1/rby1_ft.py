@@ -14,13 +14,24 @@ FT_AXES = ("x", "y", "z")
 FLOAT32_MAX = float(np.finfo(np.float32).max)
 
 
+def shared_arm_stiffness() -> list[float]:
+    # rby1-lerobot takes one stiffness list for both arms, so per-arm values cannot be recorded as set.
+    if list(core.LEFT_ARM_STIFFNESS) != list(core.RIGHT_ARM_STIFFNESS):
+        raise ValueError(
+            "rby1_ft uses one arm stiffness for both arms (rby1-lerobot), but LEFT_ARM_STIFFNESS and RIGHT_ARM_STIFFNESS "
+            "in rby1_3d_mouse_teleop.py differ. Make them equal."
+        )
+
+    return list(core.LEFT_ARM_STIFFNESS)
+
+
 @RobotConfig.register_subclass("rby1_ft")
 @dataclass
 class Rby1FTConfig(Rby1Config):
     # Joint impedance on by default with the standalone teleop's gains (one source), so a short command matches the standalone run.
     # 2026-12-21 user: "impedance default on". CLI flags still override; the teleop config reads these defaults too.
     use_joint_impedance: bool = True
-    joint_impedance_arm_stiffness: list[float] = field(default_factory=lambda: list(core.ARM_STIFFNESS))
+    joint_impedance_arm_stiffness: list[float] = field(default_factory=lambda: shared_arm_stiffness())
     joint_impedance_arm_torque_limit: list[float] = field(default_factory=lambda: list(core.ARM_TORQUE_LIMIT))
     joint_impedance_damping_ratio: float = core.ARM_DAMPING_RATIO
     # Add <side>_ft.force_x..z [N] and <side>_ft.torque_x..z [Nm] of the enabled arms to the observation.

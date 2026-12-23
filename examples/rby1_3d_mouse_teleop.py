@@ -48,9 +48,15 @@ ANGULAR_VELOCITY = 0.5  # hand rotation speed at full mouse twist [rad/s]
 
 # --- Impedance gains (--mode impedance) ---
 # rby1-lerobot config_rby1.py default (4ccfb03) with arm_0 1075 -> 900. 2026-12-21 user: "lerobot default ... j0 only goes over 1000, so lower it to about 900".
-ARM_STIFFNESS = [900.0, 990.0, 580.0, 265.0, 190.0, 205.0, 300.0]
+# 2026-12-23 user: "split stiffness into left and right, 300 for now, same values". j6 200 and 400 shook as much as 300 (12/22 logs).
+LEFT_ARM_STIFFNESS = [900.0, 990.0, 580.0, 265.0, 190.0, 205.0, 300.0]
+RIGHT_ARM_STIFFNESS = [900.0, 990.0, 580.0, 265.0, 190.0, 205.0, 300.0]
 ARM_TORQUE_LIMIT = [40.0, 40.0, 40.0, 30.0, 30.0, 30.0, 30.0]
-ARM_DAMPING_RATIO = 1.0
+ARM_DAMPING_RATIO = 1.0  # SDK range 0-1
+# j6 acceleration limit of the impedance command's trajectory [rad/s²]; the other joints keep the robot's URDF limits. None sends no limit (robot uses URDF).
+# 2026-12-23 user: "adjust only j6" and "set the URDF max for now": 10.0 in every A/M URDF of rby1-sdk. The record path ignores these (URDF × 30).
+LEFT_ARM_J6_ACCELERATION_LIMIT = 10.0
+RIGHT_ARM_J6_ACCELERATION_LIMIT = 10.0
 # Velocity compensation: send a pose ahead by commanded hand velocity × this time (straight line in hand space). 0 disables it.
 # Larger than the robot delay overshoots on stop. 0.3 (simulator) made the real robot (K150) run 11 mm ahead and slide 16-23 mm during rotation.
 # 2026-12-18 user: "Fix both" → 0.2 (measured real-robot lag 0.20 s) and 0.1, since joints follow a rotation lead unevenly (arm_0 0%, arm_3/4 75%).
@@ -638,7 +644,7 @@ class IkSolver:
         self.lead = lead_time * self._hand_rate
         unbounded = (np.full(7, -np.inf), np.full(7, np.inf))
         # Leading past torque limit ÷ stiffness only saturates torque. Bounding by URDF speed alone led 54° in limit_x and 36° in limit_z (12/16).
-        max_lead = np.minimum(self.velocity_limit * lead_time.max(), np.asarray(ARM_TORQUE_LIMIT) / np.asarray(ARM_STIFFNESS))
+        max_lead = np.minimum(self.velocity_limit * lead_time.max(), np.asarray(ARM_TORQUE_LIMIT) / np.asarray(arm_stiffness(self.side)))
         box = self.step_box(self.command, self.lower, self.upper, max_lead, unbounded)
         ahead = self.solve(jacobian, self.lead, box, None)
         # The lead pose must respect the singular boundary too; otherwise the arm overshot ~20 mm while the command stopped (12/17).
@@ -1019,6 +1025,10 @@ class Robot:
             raise ConnectionError(f"Could not connect to the robot: {self.address}")
 
         self._setup_model()
+
+        if self.impedance:
+            self._say_acceleration_limit()
+
         self._check_ready_pose()
         self.say("No collision checking: arms may hit each other or the torso.")
         # Normal mode checks joint ranges; i (reinitialize) switches to unlimited when a joint stopped outside them.
@@ -1057,6 +1067,18 @@ class Robot:
             side: IkSolver(side, dynamics, self._model, (self._lower[idx], self._upper[idx]), velocity[idx], self.impedance, self.say)
             for side, idx in self._arm_idx.items()
         }
+        acceleration = np.asarray(dynamics.get_limit_qddot_upper(self._body))
+        self._urdf_acceleration = {side: acceleration[idx] for side, idx in self._arm_idx.items()}
+        # The SDK takes all 7 joints, so a j6 setting goes out with the URDF values of the others. None sends nothing (the robot uses URDF).
+        self.acceleration_limit = {
+            side: None if arm_j6_acceleration_limit(side) is None else np.append(urdf[:6], arm_j6_acceleration_limit(side))
+            for side, urdf in self._urdf_acceleration.items()
+        }
+
+    def _say_acceleration_limit(self):
+        for side, limit in self.acceleration_limit.items():
+            source, shown = ("j6 from settings", limit) if limit is not None else ("robot URDF", self._urdf_acceleration[side])
+            self.say(f"{side} arm impedance acceleration limit [rad/s²] ({source}): {np.round(shown, 2).tolist()}")
 
     @staticmethod
     def narrow_joint_limits(urdf, limits):
@@ -1404,9 +1426,12 @@ class Robot:
             builder.set_position(arm.sent)
 
             if self.impedance:
-                builder.set_stiffness(ARM_STIFFNESS)
+                builder.set_stiffness(arm_stiffness(side))
                 builder.set_torque_limit(ARM_TORQUE_LIMIT)
                 builder.set_damping_ratio(ARM_DAMPING_RATIO)
+
+                if self.acceleration_limit[side] is not None:
+                    builder.set_acceleration_limit(self.acceleration_limit[side])
 
             if side == "right":
                 body.set_right_arm_command(builder)
@@ -1715,8 +1740,20 @@ def check_settings():
     if not 0 <= MAX_GRIPPER_OPEN <= 1000:
         errors.append("MAX_GRIPPER_OPEN must be 0-1000")
 
+    for name in ("LEFT_ARM_J6_ACCELERATION_LIMIT", "RIGHT_ARM_J6_ACCELERATION_LIMIT"):
+        if globals()[name] is not None and not globals()[name] > 0.0:
+            errors.append(f"{name} must be None or greater than 0")
+
     if errors:
         raise ValueError("Invalid settings: " + "; ".join(errors))
+
+
+def arm_stiffness(side):
+    return RIGHT_ARM_STIFFNESS if side == "right" else LEFT_ARM_STIFFNESS
+
+
+def arm_j6_acceleration_limit(side):
+    return RIGHT_ARM_J6_ACCELERATION_LIMIT if side == "right" else LEFT_ARM_J6_ACCELERATION_LIMIT
 
 
 def settings_snapshot(address, model, mode, use_gripper):
