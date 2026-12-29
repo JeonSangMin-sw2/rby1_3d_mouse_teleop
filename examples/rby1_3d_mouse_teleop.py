@@ -45,6 +45,9 @@ MAX_GRIPPER_OPEN = 1000  # how far the gripper opens, 0-1000
 # --- Hand speed ---
 LINEAR_VELOCITY = 0.1  # hand speed at full mouse push [m/s]
 ANGULAR_VELOCITY = 0.5  # hand rotation speed at full mouse twist [rad/s]
+# Hand tremor filter: time constant [s] of a low-pass on the mouse axes; the response lags by about this much. 0 turns it off.
+# On the 12/22-23 real logs 0.03 cut push/twist tremor 17/11%, 0.05 27/22%, 0.1 50/42%. 2026-12-29 user: "build it but keep it at 0".
+MOUSE_FILTER_S = 0.0
 
 # --- Impedance gains (--mode impedance) ---
 # rby1-lerobot config_rby1.py default (4ccfb03) with arm_0 1075 -> 900. 2026-12-21 user: "lerobot default ... j0 only goes over 1000, so lower it to about 900".
@@ -115,6 +118,8 @@ class SpaceMouse:
         # For the run log: last raw 6-axis values and whether they were fresh
         self.raw_axes = {side: np.zeros(6) for side in SIDES}
         self.raw_fresh = {side: False for side in SIDES}
+        self._smoothed = {side: np.zeros(6) for side in SIDES}  # MOUSE_FILTER_S output
+        self._smoothed_at = {side: None for side in SIDES}
 
     def connect(self):
         detected = pyspacemouse.get_connected_devices_by_path()
@@ -252,13 +257,29 @@ class SpaceMouse:
             fresh = now - state["t"] <= self.INPUT_TIMEOUT_S
             self.raw_axes[side] = np.array([state[axis] for axis in self.AXES])
             self.raw_fresh[side] = fresh
-            axes = self.raw_axes[side] if fresh else np.zeros(6)
+            axes = self._smooth(side, self.raw_axes[side] if fresh else np.zeros(6), now)
             twists[side] = self.to_base(self.apply_lock(axes, self.locks[side]), self._device_to_base[side])
 
             for event in self._buttons[side].update(state["buttons"], now):
                 self._handle_button(side, event)
 
         return twists
+
+    def _smooth(self, side, axes, now):
+        """Low-pass the 6 mouse axes by MOUSE_FILTER_S. A released push or twist is zeroed at once, so the hand does not coast."""
+        if MOUSE_FILTER_S <= 0.0:
+            return axes
+
+        last, self._smoothed_at[side] = self._smoothed_at[side], now
+        dt = CONTROL_PERIOD_S if last is None else now - last
+        smoothed = self._smoothed[side] + dt / (dt + MOUSE_FILTER_S) * (axes - self._smoothed[side])
+
+        for part in (slice(0, 3), slice(3, 6)):
+            if np.linalg.norm(axes[part]) <= self.DEADZONE:
+                smoothed[part] = 0.0
+
+        self._smoothed[side] = smoothed
+        return smoothed
 
     def _handle_button(self, side, event):
         if event == self.ButtonTracker.COMBO:
@@ -1730,7 +1751,7 @@ class Monitor:
 def check_settings():
     """Reject invalid user settings before the robot moves."""
     positive = ("LINEAR_VELOCITY", "ANGULAR_VELOCITY")
-    not_negative = ("IMPEDANCE_LINEAR_LEAD_S", "IMPEDANCE_ANGULAR_LEAD_S")
+    not_negative = ("MOUSE_FILTER_S", "IMPEDANCE_LINEAR_LEAD_S", "IMPEDANCE_ANGULAR_LEAD_S")
     errors = [f"{name} must be greater than 0" for name in positive if not globals()[name] > 0.0]
     errors += [f"{name} must be 0 or greater" for name in not_negative if not globals()[name] >= 0.0]
 

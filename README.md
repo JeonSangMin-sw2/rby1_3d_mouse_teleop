@@ -184,6 +184,7 @@ Change the user settings at the top of `examples/rby1_3d_mouse_teleop.py`. Each 
 |---|---|
 | `READY_POSE_DEG`, `TCP_OFFSET_M`, `MAX_GRIPPER_OPEN` | Ready pose, the point the hand moves about, how far the gripper opens |
 | `LINEAR_VELOCITY`, `ANGULAR_VELOCITY` | Hand speed at full deflection |
+| `MOUSE_FILTER_S` | Hand tremor filter on the mouse input [s], 0 (default) is off. Larger is smoother but lags by about that time: 0.03 cut tremor by 11–17%, 0.05 by 22–27%, 0.1 by 42–50% on logged input. Releasing the mouse still stops at once |
 | `LEFT_ARM_STIFFNESS`, `RIGHT_ARM_STIFFNESS`, `ARM_TORQUE_LIMIT`, `ARM_DAMPING_RATIO` | Impedance gains (stiffness per arm; one damping ratio above 0 for all joints, 1.0 is critical damping) |
 | `LEFT_ARM_J6_ACCELERATION_LIMIT`, `RIGHT_ARM_J6_ACCELERATION_LIMIT` | Impedance trajectory acceleration limit of j6 [rad/s²]; the other joints keep the robot's URDF limits. `None` uses URDF for j6 too; the values in use are printed at startup. Also used when recording with `rby1_ft` |
 | `IMPEDANCE_LINEAR_LEAD_S`, `IMPEDANCE_ANGULAR_LEAD_S` | Impedance velocity compensation (below) |
@@ -402,8 +403,10 @@ Things to know:
   (impedance off, stiffness `[1075, 990, 580, 265, 190, 205, 300]`), so pass those values to `--teleop.*` too. Position control: `--robot.use_joint_impedance=false --teleop.use_joint_impedance=false`.
 - Keep `--robot.use_torso=false` (the default); the teleoperator produces no torso action.
 - LeRobot connects the teleoperator before the robot. The teleoperator therefore starts tracking on the first action, after the robot reached its ready pose.
-- The follower ramps its command minimum time from 5 s down to 0.034 s (`--robot.joint_min_time`) over the first 5 s, so the arms follow slowly right after start.
-  0.034 s is one command period at 30 fps. At another `--dataset.fps` or `--fps`, pass slightly more than 1/fps.
+- The follower ramps its command minimum time from 5 s down to one command period over the first 5 s, so the arms follow slowly right after start.
+  `rby1_ft` measures that period, so it follows `--dataset.fps` (or `--fps`) by itself; `--robot.joint_min_time=<s>` fixes it instead.
+- `--dataset.fps` sets the rate of everything recorded: joints, force/torque, cameras and commands. Set each camera's `fps` to at least the same value:
+  a slower camera holds the loop back while the dataset still timestamps frames at `--dataset.fps`.
 - Values tuned on the standalone teleop at 100 Hz commands (velocity compensation, `IkSolver.IMPEDANCE_MAX_JOINT_SPEED_RATIO`) may need retuning, since the robot now receives commands at the dataset rate.
 - `rby1_ft` records force/torque by default and refuses to start if the sensor values do not fit a float32 dataset.
   The simulator has no FT sensor and fails this check: pass `--robot.use_ft_sensor=false` there.
