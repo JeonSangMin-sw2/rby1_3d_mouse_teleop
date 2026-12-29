@@ -184,13 +184,13 @@ Change the user settings at the top of `examples/rby1_3d_mouse_teleop.py`. Each 
 |---|---|
 | `READY_POSE_DEG`, `TCP_OFFSET_M`, `MAX_GRIPPER_OPEN` | Ready pose, the point the hand moves about, how far the gripper opens |
 | `LINEAR_VELOCITY`, `ANGULAR_VELOCITY` | Hand speed at full deflection |
-| `LEFT_ARM_STIFFNESS`, `RIGHT_ARM_STIFFNESS`, `ARM_TORQUE_LIMIT`, `ARM_DAMPING_RATIO` | Impedance gains (stiffness per arm; damping ratio 0–1) |
-| `LEFT_ARM_J6_ACCELERATION_LIMIT`, `RIGHT_ARM_J6_ACCELERATION_LIMIT` | Impedance trajectory acceleration limit of j6 [rad/s²]; the other joints keep the robot's URDF limits. `None` uses URDF for j6 too; the values in use are printed at startup. Ignored when recording |
+| `LEFT_ARM_STIFFNESS`, `RIGHT_ARM_STIFFNESS`, `ARM_TORQUE_LIMIT`, `ARM_DAMPING_RATIO` | Impedance gains (stiffness per arm; one damping ratio above 0 for all joints, 1.0 is critical damping) |
+| `LEFT_ARM_J6_ACCELERATION_LIMIT`, `RIGHT_ARM_J6_ACCELERATION_LIMIT` | Impedance trajectory acceleration limit of j6 [rad/s²]; the other joints keep the robot's URDF limits. `None` uses URDF for j6 too; the values in use are printed at startup. Also used when recording with `rby1_ft` |
 | `IMPEDANCE_LINEAR_LEAD_S`, `IMPEDANCE_ANGULAR_LEAD_S` | Impedance velocity compensation (below) |
 | `ELBOW_SIDE` | Which half the elbow stays in |
 
 Tuned values that should not change are constants in the class that uses them (`Robot`, `IkSolver`, `SpaceMouse`), such as the command minimum time
-`Robot.COMMAND_MINIMUM_TIME_S` (0.05 s; 0.1 s reached only 71% of max speed, 0.05 s adds a little wobble after reversing). The run log's settings file records them too.
+`Robot.COMMAND_MINIMUM_TIME_S` (0.01 s, one control period; 0.1 s reached only 71% of max speed, 0.05 s adds a little wobble after reversing). The run log's settings file records them too.
 
 The hand target moves only with mouse input. If the robot lags and the actual hand drifts sideways, the target does not follow it.
 `Robot.TARGET_STEP_LIMIT_M`·`TARGET_STEP_LIMIT_RAD` (3 cm, 0.35 rad, shared by position and impedance) is how far the target may lead the actual hand in the input direction.
@@ -208,8 +208,8 @@ Impedance mode does not discard it and finishes moving to the target sent by the
 
 Impedance only produces force once command and actual angles diverge, so it follows later than position control. The lag becomes a shortfall when you release the mouse.
 Setting `IMPEDANCE_LINEAR_LEAD_S`·`IMPEDANCE_ANGULAR_LEAD_S` above 0 sends a pose ahead by commanded hand velocity × that time (on a straight line in hand space) to reduce the lag.
-The defaults are 0.1 s (linear) and 0.05 s (angular), chosen on the real robot with the arm stiffness (the rby1-lerobot default with arm_0 lowered to 900).
-At the earlier stiffness 150 the lag was about 0.20 s and 0.2 / 0.1 s fit; at the current stiffness 0.2 s ran the hand about 8 mm past the stop.
+The defaults are 0.1 s (linear) and 0.05 s (angular), chosen on the real robot with the earlier arm stiffness (the rby1-lerobot default with arm_0 lowered to 900); not re-measured since the stiffness was lowered.
+At stiffness 150 the lag was about 0.20 s and 0.2 / 0.1 s fit; at the 900 set 0.2 s ran the hand about 8 mm past the stop.
 0.3 s, tuned in the simulator, made the real hand run about 11 mm ahead and get pulled back on stop. During rotation it slid 16–23 mm, because joints follow a rotation lead unevenly.
 The simulator has large joint inertia and damping and differs from the real robot, so **retune as below on the real robot or another robot.**
 
@@ -365,7 +365,7 @@ pip install -e lerobot_teleoperator_spacemouse4rby1
 | Name | What it is |
 |---|---|
 | Teleoperator `spacemouse4rby1` | Same mouse handling, IK and speed limits as the standalone teleop, run in a 100 Hz background thread. The action is the joint positions of both arms (`right_arm_0.pos` …) and, with `use_gripper`, the grippers (`right_gripper_0.pos`, 1 open / 0 closed). Pair it with `Rby1` in `action_mode="joint"` |
-| Robot `rby1_ft` | `lerobot_robot_rby1.Rby1` plus `use_ft_sensor` (on by default), which adds `<side>_ft.force_x…torque_z` to the observation. Joint impedance is on by default with the standalone gains (`LEFT_ARM_STIFFNESS`, `ARM_TORQUE_LIMIT`, `ARM_DAMPING_RATIO`). rby1-lerobot takes one stiffness for both arms, so `LEFT_ARM_STIFFNESS` and `RIGHT_ARM_STIFFNESS` must be equal. The acceleration limit is rby1-lerobot's URDF limit × `joint_acceleration_limit_scale` (default 30) |
+| Robot `rby1_ft` | `lerobot_robot_rby1.Rby1` plus `use_ft_sensor` (on by default), which adds `<side>_ft.force_x…torque_z` to the observation. Joint impedance is on by default with the standalone gains (`LEFT_ARM_STIFFNESS`, `ARM_TORQUE_LIMIT`, `ARM_DAMPING_RATIO`). rby1-lerobot takes one stiffness for both arms, so `LEFT_ARM_STIFFNESS` and `RIGHT_ARM_STIFFNESS` must be equal. Acceleration limits match the standalone teleop: URDF limits (`joint_acceleration_limit_scale` 1; rby1-lerobot's default is 30) with j6 from `LEFT/RIGHT_ARM_J6_ACCELERATION_LIMIT`. Force/torque and joint positions come from the same robot state |
 
 The dataset records what the follower robot reports: actual joint positions always, and grippers (`use_gripper`), cameras (`cameras`)
 and force/torque (`use_ft_sensor`) when enabled. The action is the joint positions the teleoperator sent.
@@ -402,7 +402,8 @@ Things to know:
   (impedance off, stiffness `[1075, 990, 580, 265, 190, 205, 300]`), so pass those values to `--teleop.*` too. Position control: `--robot.use_joint_impedance=false --teleop.use_joint_impedance=false`.
 - Keep `--robot.use_torso=false` (the default); the teleoperator produces no torso action.
 - LeRobot connects the teleoperator before the robot. The teleoperator therefore starts tracking on the first action, after the robot reached its ready pose.
-- The follower ramps its command minimum time from 5 s down to 0.07 s over the first 5 s, so the arms follow slowly right after start.
+- The follower ramps its command minimum time from 5 s down to 0.034 s (`--robot.joint_min_time`) over the first 5 s, so the arms follow slowly right after start.
+  0.034 s is one command period at 30 fps. At another `--dataset.fps` or `--fps`, pass slightly more than 1/fps.
 - Values tuned on the standalone teleop at 100 Hz commands (velocity compensation, `IkSolver.IMPEDANCE_MAX_JOINT_SPEED_RATIO`) may need retuning, since the robot now receives commands at the dataset rate.
 - `rby1_ft` records force/torque by default and refuses to start if the sensor values do not fit a float32 dataset.
   The simulator has no FT sensor and fails this check: pass `--robot.use_ft_sensor=false` there.

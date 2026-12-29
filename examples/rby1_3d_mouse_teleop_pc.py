@@ -54,19 +54,19 @@ ANGULAR_VELOCITY = 0.5  # hand rotation speed at full mouse twist [rad/s]
 
 # --- Impedance gains (--mode impedance) ---
 # rby1-lerobot config_rby1.py default (4ccfb03) with arm_0 1075 -> 900. 2026-12-21 user: "lerobot default ... j0 only goes over 1000, so lower it to about 900".
-# 2026-12-23 user: "split stiffness into left and right, 300 for now, same values". j6 200 and 400 shook as much as 300 (12/22 logs).
-LEFT_ARM_STIFFNESS = [900.0, 990.0, 580.0, 265.0, 190.0, 205.0, 300.0]
-RIGHT_ARM_STIFFNESS = [900.0, 990.0, 580.0, 265.0, 190.0, 205.0, 300.0]
+# 2026-12-23 user: "split stiffness into left and right, 300 for now, same values". 2026-12-29 user lowered all joints to the values below.
+LEFT_ARM_STIFFNESS = [400.0, 400.0, 400.0, 200.0, 150.0, 150.0, 100.0]
+RIGHT_ARM_STIFFNESS = [400.0, 400.0, 400.0, 200.0, 150.0, 150.0, 100.0]
 ARM_TORQUE_LIMIT = [40.0, 40.0, 40.0, 30.0, 30.0, 30.0, 30.0]
-ARM_DAMPING_RATIO = 1.0  # SDK range 0-1
+ARM_DAMPING_RATIO = 1.0  # one value for all 7 joints. 2.0 calmed j6 but made j0-j5 torque chatter (12/23 log)
 # j6 acceleration limit of the impedance command's trajectory [rad/s²]; the other joints keep the robot's URDF limits. None sends no limit (robot uses URDF).
-# 2026-12-23 user: "adjust only j6" and "set the URDF max for now": 10.0 in every A/M URDF of rby1-sdk. The record path ignores these (URDF × 30).
+# 2026-12-23 user: "adjust only j6" and "set the URDF max for now": 10.0 in every A/M URDF of rby1-sdk. rby1_ft uses these when recording too.
 LEFT_ARM_J6_ACCELERATION_LIMIT = 10.0
 RIGHT_ARM_J6_ACCELERATION_LIMIT = 10.0
 # Velocity compensation: send a pose ahead by commanded hand velocity × this time (straight line in hand space). 0 disables it.
 # Larger than the robot delay overshoots on stop. 0.3 (simulator) made the real robot (K150) run 11 mm ahead and slide 16-23 mm during rotation.
 # 2026-12-18 user: "Fix both" → 0.2 (measured real-robot lag 0.20 s) and 0.1, since joints follow a rotation lead unevenly (arm_0 0%, arm_3/4 75%).
-# With the stiffness above, 0.2 ran 8 mm past the stop (max 19, 12/21 log). 2026-12-21 user: 0.1 / 0.05 "seems fine".
+# With arm stiffness 900-300, 0.2 ran 8 mm past the stop (max 19, 12/21 log). 2026-12-21 user: 0.1 / 0.05 "seems fine".
 IMPEDANCE_LINEAR_LEAD_S = 0.1
 IMPEDANCE_ANGULAR_LEAD_S = 0.05
 
@@ -1270,8 +1270,8 @@ class Robot:
     READY_MINIMUM_TIME_S = 5.0
     STREAM_HOLD_TIME_S = 30.0
     # Minimum time for one joint command to reach its target [s]. At 0.1 a full push reached only 71% of max speed (simulator 12/12).
-    # 0.05 adds sideways wobble after reversing (free_z 12→22 mm/s). Must exceed CONTROL_PERIOD_S.
-    COMMAND_MINIMUM_TIME_S = 0.05
+    # 0.05 adds sideways wobble after reversing (free_z 12→22 mm/s). 2026-12-29 user: 0.01, one CONTROL_PERIOD_S; less moves in steps.
+    COMMAND_MINIMUM_TIME_S = 0.01
     # How far the target may lead the actual hand along the input direction. Beyond it, input in that direction stops accumulating.
     # 2026-12-17 user: "call it target_step_limit", "reduce to 3 cm", "merge" (position and impedance share it). It bounds target-actual distance, not per-cycle change.
     # Lead needed at full push ≈ delay × max speed (position ~10 mm, impedance ~20 mm). 1 cm cut position full-push speed by 6% (simulator).

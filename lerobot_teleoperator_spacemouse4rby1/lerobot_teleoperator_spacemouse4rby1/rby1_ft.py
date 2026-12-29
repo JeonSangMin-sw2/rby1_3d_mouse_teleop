@@ -34,6 +34,10 @@ class Rby1FTConfig(Rby1Config):
     joint_impedance_arm_stiffness: list[float] = field(default_factory=lambda: shared_arm_stiffness())
     joint_impedance_arm_torque_limit: list[float] = field(default_factory=lambda: list(core.ARM_TORQUE_LIMIT))
     joint_impedance_damping_ratio: float = core.ARM_DAMPING_RATIO
+    # One command period like the standalone teleop (0.01 s at 100 Hz), here at 30 fps with 2% margin. Shorter than the period moves in steps.
+    joint_min_time: float = 0.034
+    # URDF limits as in the standalone teleop (rby1-lerobot default: 30). j6 comes from LEFT/RIGHT_ARM_J6_ACCELERATION_LIMIT.
+    joint_acceleration_limit_scale: float = 1.0
     # Add <side>_ft.force_x..z [N] and <side>_ft.torque_x..z [Nm] of the enabled arms to the observation.
     # 2026-12-22 user: "turn it on by default" (a recording without FT happened). Without a sensor (simulator) pass use_ft_sensor=false.
     use_ft_sensor: bool = True
@@ -58,11 +62,14 @@ class Rby1FT(Rby1):
     def connect(self, calibrate: bool = True) -> None:
         super().connect(calibrate)
 
+        if self._config.use_joint_impedance:
+            self._apply_j6_acceleration_limit()
+
         if not self._config.use_ft_sensor:
             return
 
         # The simulator has no FT sensor and reports uninitialized values (~1e233) that turn into inf in the float32 dataset.
-        values = self._read_ft()
+        values = self._read_ft(self._robot.get_state())
         bad = [key for key, value in values.items() if not abs(value) <= FLOAT32_MAX]
 
         if bad:
@@ -71,16 +78,20 @@ class Rby1FT(Rby1):
                 f"Force/torque values do not fit a float32 dataset ({', '.join(bad)}). Is there an FT sensor? Otherwise use use_ft_sensor=false."
             )
 
-    def get_observation(self) -> dict:
-        obs = super().get_observation()
+    def _apply_j6_acceleration_limit(self) -> None:
+        for side in core.SIDES:
+            limit = core.arm_j6_acceleration_limit(side)
 
-        if self._config.use_ft_sensor:
-            obs.update(self._read_ft())
+            if limit is not None:
+                # Rby1 multiplies every limit by the scale when sending, so divide it out to send exactly this value.
+                self._max_qddot[getattr(self._model, f"{side}_arm_idx")[-1]] = limit / self._config.joint_acceleration_limit_scale
 
-        return obs
+    def _read_ee_observation(self, obs: dict, state) -> None:
+        # Rby1.get_observation passes its one robot state here before waiting for gripper and cameras, so FT and joints share a sample.
+        super()._read_ee_observation(obs, state)
+        obs.update(self._read_ft(state))
 
-    def _read_ft(self) -> dict[str, float]:
-        state = self._robot.get_state()
+    def _read_ft(self, state) -> dict[str, float]:
         values = {}
 
         for key in self._ft_sensor_ft:
