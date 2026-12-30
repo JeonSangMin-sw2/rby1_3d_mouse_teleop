@@ -4,18 +4,15 @@ Control both arms of a Rainbow Robotics RB-Y1 with two 3D mice (3Dconnexion Spac
 
 1. [Installation](#1-installation)
 2. [3D mouse setup](#2-3d-mouse-setup)
-3. [Running](#3-running) · [Settings](#settings) · [Run log](#run-log)
+3. [Running](#3-running) · [Controls](#controls) · [Settings](#settings)
 4. [Force/torque sensor check](#forcetorque-sensor-check)
-5. [PC teleop and remote gripper](#pc-teleop-and-remote-gripper)
-6. [LeRobot](#lerobot): teleoperate and record
+5. [LeRobot](#lerobot): teleoperate and record
+6. [Troubleshooting](#troubleshooting)
 
 | File | Purpose |
 |---|---|
 | `examples/rby1_3d_mouse_teleop.py` | Standalone teleop. Settings are at the top of the file |
-| `examples/rby1_3d_mouse_teleop_pc.py` | The same teleop run from a PC, with the gripper through the UPC |
-| `examples/gripper_server.py`, `examples/check_gripper.py` | Gripper server for the UPC, and a check that drives the gripper alone |
 | `check_mouse.py`, `check_ft.py` | Check the mice / the wrist force/torque sensors (the robot does not move) |
-| `analyze_log.py` | Summarizes run logs |
 | `lerobot_teleoperator_spacemouse4rby1/` | LeRobot plugin: teleoperator `spacemouse4rby1` and robot `rby1_ft` |
 
 ## 1. Installation
@@ -23,7 +20,7 @@ Control both arms of a Rainbow Robotics RB-Y1 with two 3D mice (3Dconnexion Spac
 Used on Ubuntu with Python 3.12.
 
 ```bash
-sudo apt install libhidapi-dev python3.12-venv
+sudo apt install libhidapi-dev
 ```
 
 ```bash
@@ -34,6 +31,12 @@ git clone https://github.com/JeonSangMin-sw2/rby1_3d_mouse_teleop.git
 cd rby1_3d_mouse_teleop
 ```
 
+**Optional: virtual environment.** Skip this if you use conda (activate your conda environment instead) or if `rby1-sdk` is already installed, e.g. on the robot UPC.
+
+```bash
+sudo apt install python3.12-venv
+```
+
 ```bash
 python3.12 -m venv .venv
 ```
@@ -42,11 +45,13 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 ```
 
+**Packages:**
+
 ```bash
 pip install -r requirements.txt
 ```
 
-If `rby1-sdk` is already installed (e.g. on the robot UPC), you can skip the virtual environment and install only what is missing.
+If `rby1-sdk` is already installed, install only what is missing instead:
 
 ```bash
 pip install pyspacemouse==2.1.0 scipy
@@ -102,15 +107,7 @@ python check_mouse.py
 
 It lists the detected mice, then prints the 6 axis values and buttons every 0.1 s. Moving a mouse should change the values and show `active`.
 Move each of the two mice, then quit with `Ctrl+C`. One dongle showing up as several devices is normal.
-
-### 2-4. Troubleshooting
-
-| Symptom | What to check |
-|---|---|
-| `No SpaceMouse found` | Cable or dongle plugged in, mouse powered on |
-| `Open failed … no read/write permission` | The rule in [2-2](#2-2-access-permissions) and the `plugdev` group. The `plugdev` group is required when running over SSH |
-| Detected, but values stay 0 | Mouse power, whether the dongle is paired, whether the mouse is connected to another PC over Bluetooth |
-| Permission lost after replugging | Permissions changed with `sudo chmod` do not persist. Use the rule in 2-2 |
+If a mouse is not found or its values stay 0, see [Troubleshooting](#troubleshooting).
 
 ## 3. Running
 
@@ -134,19 +131,23 @@ python examples/rby1_3d_mouse_teleop.py --address 192.168.30.1:50051 --model a -
 | `--address` | Robot address. Required |
 | `--model` | Robot model `a` or `m`. Required. The simulator is `m`. It is not read back from the robot, so give the right one |
 | `--mode` | `position` joint position (default), `impedance` joint impedance |
-| `--no_gripper` | Do not use the grippers. Add it for the simulator or when there are no grippers. Without it, the grippers move to both ends at startup (homing) |
-| `--log` | Write a [run log](#run-log). Nothing is written without it |
+| `--no_gripper` | Do not use the grippers. Add it for the simulator, when there are no grippers, or when not running on the robot UPC. Without it, the grippers move to both ends at startup (homing) |
+| `--log` | Write a run log (CSV) and the settings used to `examples/logs/`. Nothing is written without it |
 
 A run goes in this order.
 
 1. **Mouse initialization:** As prompted, push the mouse for the right arm **in the direction you want the robot's forward to be** for 0.5 s, then release. Do the same for the left arm.
    The first mouse pushed becomes the right-arm mouse. A diagonal push asks you to try again.
 2. **Robot connection and move to ready pose:** Takes about 5 s. Pressing `Ctrl+C` during the move cancels it and exits.
-3. **Teleop:** The monitor screen appears and the arms follow the mice.
+3. **Teleop:** The arms follow the mice.
 
 On exit it stops commanding and disconnects. Robot power and servos are left on.
 
 ### Controls
+
+![3D mouse controls: push, lift or press to move the hand; tilt or twist to rotate it; the buttons on the left and right sides](images/controls.jpg)
+
+The picture shows a mouse with its logo facing you, initialized by pushing it away from you. Forward is always the direction you pushed in step 1.
 
 | Input | Action |
 |---|---|
@@ -160,32 +161,27 @@ On exit it stops commanding and disconnects. Robot power and servos are left on.
 
 Keys act immediately, without Enter.
 
-### Monitor screen
-
-| Line | Meaning |
-|---|---|
-| State, control period | Red unless `running`. A 10 ms period is normal |
-| Velocity comp | Hand motion sent ahead by impedance velocity compensation |
-| Slowed by | Shown when a joint speed cap or a joint limit is slowing that arm |
-| Hand position | Command-actual is how far the robot lags the command; target-actual is how far the mouse target is ahead |
-| Command / actual / command-actual | Per-joint angle [deg] |
-| Singularity | Yellow when close to a singularity, red while motion toward it is stopped. Push another way to move out |
-| Elbow swivel angle | 0° up, ±180° down. Yellow while held by `ELBOW_SIDE`, red when the hand target prevents holding it |
-
 ### Settings
 
 Change the user settings at the top of `examples/rby1_3d_mouse_teleop.py`. Invalid values stop the program before the robot moves.
 
-| Setting | What it sets |
-|---|---|
-| `READY_POSE_DEG`, `TCP_OFFSET_M`, `MAX_GRIPPER_OPEN` | Ready pose, the point the hand moves about, how far the gripper opens |
-| `LINEAR_VELOCITY`, `ANGULAR_VELOCITY` | Hand speed at full deflection [m/s], [rad/s] |
-| `MOUSE_FILTER_S` | Hand tremor filter on the mouse input [s]. 0 (default) is off. Larger is smoother but responds later by about that time |
-| `LEFT_ARM_STIFFNESS`, `RIGHT_ARM_STIFFNESS`, `ARM_TORQUE_LIMIT` | Impedance stiffness [Nm/rad] and torque limit [Nm] per joint. Recording needs the same stiffness on both arms |
-| `ARM_DAMPING_RATIO` | Impedance damping ratio, one value for all joints. 1.0 is critical damping |
-| `LEFT_ARM_J6_ACCELERATION_LIMIT`, `RIGHT_ARM_J6_ACCELERATION_LIMIT` | Impedance acceleration limit of j6 [rad/s²]. `None` uses the robot's URDF limit |
-| `IMPEDANCE_LINEAR_LEAD_S`, `IMPEDANCE_ANGULAR_LEAD_S` | Impedance velocity compensation [s]: sends the hand pose ahead by hand speed × this time to reduce lag. 0 is off. Lower it if the hand overshoots when it stops |
-| `ELBOW_SIDE` | Half the elbow stays in: `"down"` (default), `"up"`, or `None` for off |
+| Variable | Current value | Meaning |
+|---|---|---|
+| `READY_POSE_DEG` | `torso`: `[0, 45, -90, 45, 0, 0]`<br>`right_arm`: `[0, -5, 0, -120, 0, 70, 0]`<br>`left_arm`: `[0, 5, 0, -120, 0, 70, 0]` | Ready pose, joint angles [deg] |
+| `TCP_OFFSET_M` | `[0.0, 0.0, -0.11]` | Point the hand moves and rotates about, in the gripper body frame [m] |
+| `MAX_GRIPPER_OPEN` | `1000` | How far the gripper opens, 0-1000 |
+| `LINEAR_VELOCITY` | `0.1` | Hand speed at full push [m/s] |
+| `ANGULAR_VELOCITY` | `0.5` | Hand rotation speed at full twist [rad/s] |
+| `MOUSE_FILTER_S` | `0.0` | Hand tremor filter on the mouse input [s]. 0 is off. Larger is smoother but responds later by about that time |
+| `LEFT_ARM_STIFFNESS` | `[400, 400, 400, 200, 150, 150, 100]` | Left arm impedance stiffness per joint [Nm/rad]. Recording needs the same stiffness on both arms |
+| `RIGHT_ARM_STIFFNESS` | `[400, 400, 400, 200, 150, 150, 100]` | Right arm impedance stiffness per joint [Nm/rad] |
+| `ARM_TORQUE_LIMIT` | `[40, 40, 40, 30, 30, 30, 30]` | Impedance torque limit per joint [Nm] |
+| `ARM_DAMPING_RATIO` | `1.0` | Impedance damping ratio, one value for all joints. 1.0 is critical damping |
+| `LEFT_ARM_J6_ACCELERATION_LIMIT` | `10.0` | Left arm impedance acceleration limit of j6 [rad/s²]. `None` uses the robot's URDF limit |
+| `RIGHT_ARM_J6_ACCELERATION_LIMIT` | `10.0` | Right arm impedance acceleration limit of j6 [rad/s²]. `None` uses the robot's URDF limit |
+| `IMPEDANCE_LINEAR_LEAD_S` | `0.1` | Impedance velocity compensation for moving [s]: sends the hand pose ahead by hand speed × this time to reduce lag. 0 is off. Lower it if the hand overshoots when it stops |
+| `IMPEDANCE_ANGULAR_LEAD_S` | `0.05` | The same compensation for rotating [s] |
+| `ELBOW_SIDE` | `"down"` | Half the elbow stays in: `"down"`, `"up"`, or `None` for off |
 
 After changing the file, copy the change to the LeRobot plugin, which records with the same settings:
 
@@ -193,21 +189,7 @@ After changing the file, copy the change to the LeRobot plugin, which records wi
 python lerobot_teleoperator_spacemouse4rby1/check_sync.py --update
 ```
 
-`examples/rby1_3d_mouse_teleop_pc.py` is not updated by this; make the same change there by hand. Without `--update` the command only checks that all three match.
-
-### Run log
-
-`--log` writes `examples/logs/teleop_<time>.csv` and the settings of that run in `teleop_<time>_settings.yaml`.
-
-```bash
-python analyze_log.py
-```
-
-This summarizes the newest log: loop timing, mouse dropouts, lag, overshoot on release, slowdowns and torque. Give several files to compare them:
-
-```bash
-python analyze_log.py examples/logs/teleop_A.csv examples/logs/teleop_B.csv
-```
+Without `--update` the command only checks that the two match.
 
 ## Force/torque sensor check
 
@@ -217,43 +199,6 @@ python check_ft.py --address 192.168.30.1:50051 --model a
 
 Reads both wrist sensors for 10 s (`--seconds`) without powering or moving the robot. Push gently on each wrist to see the values react.
 It prints `OK`, or `FAIL` with the reasons, per arm. The simulator has no FT sensor and fails.
-
-## PC teleop and remote gripper
-
-Use this to run the teleop on a PC with the 3D mice instead of on the UPC. The gripper is only reachable from the UPC, so it goes through `gripper_server.py` over SSH (port 2222).
-
-1. Install an SSH key once, from the PC. A password prompt cannot be answered while the monitor runs.
-
-   ```bash
-   ssh-copy-id -p 2222 nvidia@192.168.1.40
-   ```
-
-2. On the UPC, start the gripper server. `Ctrl+C` stops it and turns gripper torque off.
-
-   ```bash
-   python examples/gripper_server.py
-   ```
-
-3. On the PC, start the teleop. `--gripper_user` alone means the user `nvidia`.
-
-   ```bash
-   python examples/rby1_3d_mouse_teleop_pc.py --address 192.168.1.40:50051 --model a --mode impedance --gripper_user
-   ```
-
-If the monitor shows a gripper failure (e.g. `gripper lost`), the arms keep going; restart the teleop to use the gripper again.
-
-> [!WARNING]
-> Do not run the gripper server together with a teleop on the UPC that uses the gripper: both would drive `/dev/rby1_gripper`.
-> `--host 0.0.0.0` lets the server accept direct connections, but then anyone on the network can move the gripper.
-
-To check the gripper alone, turn on the tool flange 12 V and run this on the PC with the server running:
-
-```bash
-python examples/check_gripper.py --rpc_ip 192.168.1.40
-```
-
-Type `init` (moves the fingers end to end) → `close` / `open` (optionally `right` or `left`) → `status` → `quit`.
-`--user` sets another SSH user, and `--remote <host>:5555` connects without SSH.
 
 ## LeRobot
 
@@ -327,6 +272,15 @@ It holds the joint positions sent (action) and the measured joints, grippers, ca
 - If you override `--robot.use_gripper`, `--robot.use_joint_impedance` or `--robot.joint_impedance_arm_*`, pass the same value to `--teleop.*`.
 - With plain `--robot.type=rby1` (no force/torque), also pass that robot's own values to `--teleop.*`: impedance is off by default there, and its stiffness is different.
 - Keep `--robot.use_torso=false` (the default). The teleoperator does not move the torso.
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| `No SpaceMouse found` | Cable or dongle plugged in, mouse powered on |
+| `Open failed … no read/write permission` | The rule in [2-2](#2-2-access-permissions) and the `plugdev` group. The `plugdev` group is required when running over SSH |
+| Detected, but values stay 0 | Mouse power, whether the dongle is paired, whether the mouse is connected to another PC over Bluetooth |
+| Permission lost after replugging | Permissions changed with `sudo chmod` do not persist. Use the rule in 2-2 |
 
 ## Reference projects
 
